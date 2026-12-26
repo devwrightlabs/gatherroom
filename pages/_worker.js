@@ -655,8 +655,10 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
 
   if (p === '/api/auth/me' && m === 'GET') {
     const session = await verifySessionToken(env, readCookieSession(req));
-    if (!session) return json({ error: 'Not authenticated' }, 401);
-    return json({ user: session });
+    // Signed-out visitors get 200 { authenticated: false } so the initial page load
+    // never logs a 401 console error. Protected endpoints still return 401.
+    if (!session) return json({ authenticated: false, user: null });
+    return json({ authenticated: true, user: session });
   }
 
   if (p === '/api/auth/logout' && m === 'POST') {

@@ -199,15 +199,23 @@ export function BigScreenPage({ onToast }: Props) {
                 </p>
               </div>
             ) : currentPhoto ? (
-              <div className="relative">
-                <img
-                  src={currentPhoto.dataUrl}
-                  alt={currentPhoto.caption}
-                  className="h-[380px] w-full object-cover sm:h-[500px]"
-                />
-                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#0B0D18] via-[#0B0D18]/75 to-transparent p-5 sm:p-6">
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-                    <div>
+              <div className="flex flex-col">
+                {/* Photo stage: the caption lives in its own bar BELOW the photo so it can
+                    never overlap text baked into the image (e.g. DEMO26 "First Dance Lights"). */}
+                <div className="relative bg-[#0B0D18]">
+                  <img
+                    src={currentPhoto.dataUrl}
+                    alt={currentPhoto.caption}
+                    data-testid="bigscreen-photo"
+                    className="h-[300px] w-full object-contain sm:h-[460px]"
+                  />
+                </div>
+                <div
+                  data-testid="bigscreen-caption-bar"
+                  className="border-t border-white/10 bg-[#0F1120] p-4 sm:p-6"
+                >
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0" data-testid="bigscreen-caption">
                       <span className="inline-block rounded-full bg-[#10B981]/25 px-3 py-1 text-xs font-bold text-[#6EE7B7]">
                         Approved • {currentPhoto.tableTag || 'Main Hall'}
                       </span>

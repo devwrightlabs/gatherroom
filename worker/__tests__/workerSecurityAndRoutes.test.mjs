@@ -316,3 +316,50 @@ test('(c) POST /api/pegpay/checkout returns 401 unauthenticated and 503 BILLING_
   assert.equal(ok.status, 'ready_for_pi_wallet');
   assert.equal(ok.rateUsdPerPi, 0.2);
 });
+
+test('signed-out GET /api/auth/me returns 200 { authenticated: false, user: null }', async () => {
+  const env = { JWT_SECRET: 'test-secret-gatherroom-32-chars-min' };
+  const res = await handleApi(
+    new Request('https://gatherroom.example/api/auth/me'),
+    new URL('https://gatherroom.example/api/auth/me'),
+    env
+  );
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.authenticated, false);
+  assert.equal(body.user, null);
+
+  // Invalid/garbage cookie is also treated as signed out, still 200
+  const bad = await handleApi(
+    new Request('https://gatherroom.example/api/auth/me', { headers: { cookie: 'gatherroom_session=not-a-valid-token' } }),
+    new URL('https://gatherroom.example/api/auth/me'),
+    env
+  );
+  assert.equal(bad.status, 200);
+  assert.equal((await bad.json()).authenticated, false);
+});
+
+test('signed-in GET /api/auth/me returns 200 with the session user, and protected endpoints still 401', async () => {
+  const env = { JWT_SECRET: 'test-secret-gatherroom-32-chars-min' };
+  const token = await issueSessionToken(env, { uid: 'pi_host_1', username: 'host_one' });
+  const res = await handleApi(
+    new Request('https://gatherroom.example/api/auth/me', { headers: { cookie: 'gatherroom_session=' + token } }),
+    new URL('https://gatherroom.example/api/auth/me'),
+    env
+  );
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.authenticated, true);
+  assert.equal(body.user.username, 'host_one');
+
+  const create = await handleApi(
+    new Request('https://gatherroom.example/api/rooms', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'Anon room' }),
+    }),
+    new URL('https://gatherroom.example/api/rooms'),
+    env
+  );
+  assert.equal(create.status, 401);
+});
