@@ -89,19 +89,22 @@ test('POST /api/auth/pi rejects email/password, verifies GET /v2/me, trusts only
 test('Room creation, Host Command Deck, PegPay 7-tier catalog, and zero-custody tip receipts work end-to-end', async () => {
   assert.equal(getPegPayCatalog().length, 7);
 
+  const env = { JWT_SECRET: 'test-secret-gatherroom-32-chars-min' };
+  const hostToken = await issueSessionToken(env, { uid: 'pi_pastor_elena', username: 'pastor_elena' });
   const createRes = await handleApi(
     new Request('https://gatherroom.pages.dev/api/rooms', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: 'gatherroom_session=' + encodeURIComponent(hostToken) },
       body: JSON.stringify({ title: 'Friday Church Quiz', eventType: 'church', hostName: 'pastor_elena' }),
     }),
     new URL('https://gatherroom.pages.dev/api/rooms'),
-    {}
+    env
   );
   assert.equal(createRes.status, 201);
   const { room } = await createRes.json();
   assert.match(room.code, /^[A-Z]{4}$/);
   assert.equal(room.approvalMode, true);
+  assert.equal(room.hostUid, 'pi_pastor_elena');
 
   const quoteRes = await handleApi(
     new Request('https://gatherroom.pages.dev/api/pegpay/quote?sku=event_pass'),
@@ -113,4 +116,203 @@ test('Room creation, Host Command Deck, PegPay 7-tier catalog, and zero-custody 
   assert.equal(quote.attribution, 'Powered by PegPay');
   assert.equal(quote.custody, 'non-custodial');
   assert.ok(Number(quote.piTotal) > 0);
+});
+
+const TEST_ENV = { JWT_SECRET: 'test-secret-gatherroom-32-chars-min' };
+const BASE = 'https://gatherroom.pages.dev';
+
+async function call(path, { method = 'GET', body, cookie, cohost, env = TEST_ENV, fetchImpl } = {}) {
+  const headers = { 'content-type': 'application/json' };
+  if (cookie) headers.cookie = 'gatherroom_session=' + encodeURIComponent(cookie);
+  if (cohost) headers['x-cohost-token'] = cohost;
+  const req = new Request(BASE + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  return handleApi(req, new URL(BASE + path), env, fetchImpl);
+}
+
+async function createRealRoom(hostToken, title = 'Real Host Room') {
+  const res = await call('/api/rooms', { method: 'POST', body: { title, eventType: 'birthday' }, cookie: hostToken });
+  assert.equal(res.status, 201);
+  return (await res.json()).room;
+}
+
+test('(a) POST /api/rooms returns 401 when unauthenticated and binds hostUid to the verified Pi session', async () => {
+  const anon = await call('/api/rooms', { method: 'POST', body: { title: 'Sneaky Room', hostName: 'guest_host_x' } });
+  assert.equal(anon.status, 401);
+
+  const hostToken = await issueSessionToken(TEST_ENV, { uid: 'pi_host_real_1', username: 'real_host' });
+  const room = await createRealRoom(hostToken);
+  assert.equal(room.hostUid, 'pi_host_real_1');
+  assert.equal(room.hostUsername, 'real_host');
+  assert.ok(typeof room.cohostToken === 'string' && room.cohostToken.length >= 20);
+  assert.notEqual(room.cohostToken, 'cohost_' + room.code.toLowerCase() + '_94a2');
+});
+
+test('(a) real-room moderation, command deck, raffle, and tip confirmation require host or co-host', async () => {
+  const hostToken = await issueSessionToken(TEST_ENV, { uid: 'pi_host_real_2', username: 'host_two' });
+  const otherToken = await issueSessionToken(TEST_ENV, { uid: 'pi_guest_other', username: 'other_guest' });
+  const room = await createRealRoom(hostToken, 'Guarded Room');
+  const code = room.code;
+
+  const upload = await call('/api/rooms/' + code + '/photos', { method: 'POST', body: { guestName: 'Guest', caption: 'hi' } });
+  assert.equal(upload.status, 201);
+  const uploadJson = await upload.json();
+  assert.equal(uploadJson.room.cohostToken, undefined, 'guest upload response must not leak cohostToken');
+  const photoId = uploadJson.photo.id;
+
+  const tip = await call('/api/rooms/' + code + '/tips', { method: 'POST', body: { guestName: 'Guest', note: 'Congrats' } });
+  assert.equal(tip.status, 201);
+  const tipId = (await tip.json()).receipt.id;
+
+  // cohostToken is not leaked to guests on GET, but is returned to the host
+  const guestGet = await (await call('/api/rooms/' + code)).json();
+  assert.equal(guestGet.room.cohostToken, undefined);
+  const hostGet = await (await call('/api/rooms/' + code, { cookie: hostToken })).json();
+  assert.equal(hostGet.room.cohostToken, room.cohostToken);
+  const otherGet = await (await call('/api/rooms/' + code, { cookie: otherToken })).json();
+  assert.equal(otherGet.room.cohostToken, undefined);
+
+  const raffleBefore = (await (await call('/api/rooms/' + code)).json()).room.raffleDraws.length;
+  const guarded = [
+    ['/api/rooms/' + code + '/command', { approvalMode: false }],
+    ['/api/rooms/' + code + '/photos/' + photoId + '/moderate', { status: 'approved' }],
+    ['/api/rooms/' + code + '/raffle', { prizeLabel: 'Door Prize' }],
+    ['/api/rooms/' + code + '/tips', { confirmReceiptId: tipId }],
+  ];
+  for (const [path, body] of guarded) {
+    const anon = await call(path, { method: 'POST', body });
+    assert.equal(anon.status, 401, 'unauthenticated ' + path);
+    const other = await call(path, { method: 'POST', body, cookie: otherToken });
+    assert.equal(other.status, 403, 'different Pi user ' + path);
+    const badCohost = await call(path, { method: 'POST', body, cohost: 'ch_not_the_real_token_value' });
+    assert.equal(badCohost.status, 403, 'invalid cohost token ' + path);
+  }
+
+  // State unchanged by rejected calls
+  const after = (await (await call('/api/rooms/' + code)).json()).room;
+  assert.equal(after.approvalMode, true);
+  assert.equal(after.photos.find((p) => p.id === photoId).status, 'pending');
+  assert.equal(after.raffleDraws.length, raffleBefore);
+  assert.equal(after.tipReceipts.find((t) => t.id === tipId).hostConfirmed, false);
+
+  // Real host succeeds
+  assert.equal((await call('/api/rooms/' + code + '/command', { method: 'POST', body: { activeMode: 'trivia' }, cookie: hostToken })).status, 200);
+  assert.equal((await call('/api/rooms/' + code + '/photos/' + photoId + '/moderate', { method: 'POST', body: { status: 'approved' }, cookie: hostToken })).status, 200);
+  assert.equal((await call('/api/rooms/' + code + '/raffle', { method: 'POST', body: {}, cookie: hostToken })).status, 201);
+  const hostTip = await call('/api/rooms/' + code + '/tips', { method: 'POST', body: { confirmReceiptId: tipId }, cookie: hostToken });
+  assert.equal(hostTip.status, 200);
+  assert.equal((await hostTip.json()).receipt.hostConfirmed, true);
+
+  // Valid co-host token succeeds via header and via body field
+  assert.equal((await call('/api/rooms/' + code + '/command', { method: 'POST', body: { isFrozen: true }, cohost: room.cohostToken })).status, 200);
+  assert.equal((await call('/api/rooms/' + code + '/photos/' + photoId + '/moderate', { method: 'POST', body: { status: 'hidden', cohostToken: room.cohostToken } })).status, 200);
+  assert.equal((await call('/api/rooms/' + code + '/raffle', { method: 'POST', body: {}, cohost: room.cohostToken })).status, 201);
+  assert.equal((await call('/api/rooms/' + code + '/tips', { method: 'POST', body: { confirmReceiptId: tipId }, cohost: room.cohostToken })).status, 200);
+  const cohostGet = await (await call('/api/rooms/' + code, { cohost: room.cohostToken })).json();
+  assert.equal(cohostGet.room.cohostToken, room.cohostToken);
+});
+
+test('(a) DEMO and DEMO26 sandbox preview rooms stay open for moderation and commands', async () => {
+  for (const code of ['DEMO', 'DEMO26']) {
+    assert.equal((await call('/api/rooms/' + code + '/command', { method: 'POST', body: { activeMode: 'photos' } })).status, 200);
+    assert.equal((await call('/api/rooms/' + code + '/photos/ph_4/moderate', { method: 'POST', body: { status: 'approved' } })).status, 200);
+    assert.equal((await call('/api/rooms/' + code + '/raffle', { method: 'POST', body: {} })).status, 201);
+    const demo = (await (await call('/api/rooms/' + code)).json()).room;
+    assert.ok(demo.cohostToken, 'demo rooms expose cohostToken for preview');
+  }
+});
+
+test('(b) PegPay quotes use the PEGPAY service binding piUsdRate, priceUsd fallback, and graceful fallback', async () => {
+  const { resetPegPayRateCache } = await import('../../pages/_worker.js');
+  resetPegPayRateCache();
+  const seen = [];
+  const bindingEnv = {
+    ...TEST_ENV,
+    PEGPAY_API_URL: 'https://pi-gateway-app.pages.dev',
+    PEGPAY: {
+      fetch: async (url) => {
+        seen.push(String(url));
+        return new Response(JSON.stringify({ piUsdRate: 0.25 }), { status: 200 });
+      },
+    },
+  };
+  const publicMustNotRun = async () => {
+    throw new Error('global fetch must not be used when PEGPAY binding is present');
+  };
+  const q1 = await (await call('/api/pegpay/quote?sku=event_pass', { env: bindingEnv, fetchImpl: publicMustNotRun })).json();
+  assert.deepEqual(seen, ['https://pegpay.internal/v1/dashboard/price']);
+  assert.equal(q1.rateUsdPerPi, 0.25);
+  assert.equal(q1.rateSource, 'pegpay');
+  assert.equal(q1.piSubtotal, (4.99 / 0.25).toFixed(2));
+
+  // priceUsd fallback field
+  resetPegPayRateCache();
+  const priceUsdEnv = {
+    ...TEST_ENV,
+    PEGPAY: { fetch: async () => new Response(JSON.stringify({ priceUsd: 0.5 }), { status: 200 }) },
+  };
+  const q2 = await (await call('/api/pegpay/quote?sku=event_pass', { env: priceUsdEnv, fetchImpl: publicMustNotRun })).json();
+  assert.equal(q2.rateUsdPerPi, 0.5);
+
+  // Public URL fallback when no binding, using PEGPAY_API_URL
+  resetPegPayRateCache();
+  let publicUrl = '';
+  const publicFetch = async (url) => {
+    publicUrl = String(url);
+    return new Response(JSON.stringify({ piUsdRate: 0.1 }), { status: 200 });
+  };
+  const q3 = await (await call('/api/pegpay/quote?sku=plus_event', { env: { ...TEST_ENV, PEGPAY_API_URL: 'https://pi-gateway-app.pages.dev/' }, fetchImpl: publicFetch })).json();
+  assert.equal(publicUrl, 'https://pi-gateway-app.pages.dev/v1/dashboard/price');
+  assert.equal(q3.rateUsdPerPi, 0.1);
+
+  // Last-known-good cache when upstream later fails
+  const failing = async () => {
+    throw new Error('upstream down');
+  };
+  const q4 = await (await call('/api/pegpay/quote?sku=plus_event', { env: { ...TEST_ENV, PEGPAY_API_URL: 'https://pi-gateway-app.pages.dev/' }, fetchImpl: failing })).json();
+  assert.equal(q4.rateUsdPerPi, 0.1);
+  assert.equal(q4.rateSource, 'last_known');
+
+  // Invalid rate + no cache -> static graceful fallback, still 200
+  resetPegPayRateCache();
+  const invalidEnv = { ...TEST_ENV, PEGPAY: { fetch: async () => new Response(JSON.stringify({ piUsdRate: -3 }), { status: 200 }) } };
+  const q5res = await call('/api/pegpay/quote?sku=event_pass', { env: invalidEnv, fetchImpl: publicMustNotRun });
+  assert.equal(q5res.status, 200);
+  const q5 = await q5res.json();
+  assert.equal(q5.rateSource, 'fallback');
+  assert.ok(q5.rateUsdPerPi > 0 && Number(q5.piTotal) > 0);
+  resetPegPayRateCache();
+});
+
+test('(c) POST /api/pegpay/checkout returns 401 unauthenticated and 503 BILLING_RAIL_UNAVAILABLE when keys are unset', async () => {
+  const anon = await call('/api/pegpay/checkout', { method: 'POST', body: { sku: 'event_pass' } });
+  assert.equal(anon.status, 401);
+
+  const token = await issueSessionToken(TEST_ENV, { uid: 'pi_buyer', username: 'buyer' });
+  const noKeys = await call('/api/pegpay/checkout', { method: 'POST', body: { sku: 'event_pass' }, cookie: token });
+  assert.equal(noKeys.status, 503);
+  assert.equal((await noKeys.json()).error, 'BILLING_RAIL_UNAVAILABLE');
+
+  const oneKey = await call('/api/pegpay/checkout', {
+    method: 'POST',
+    body: { sku: 'event_pass' },
+    cookie: token,
+    env: { ...TEST_ENV, PI_API_KEY: 'pi-key-present' },
+  });
+  assert.equal(oneKey.status, 503);
+
+  const configured = await call('/api/pegpay/checkout', {
+    method: 'POST',
+    body: { sku: 'event_pass' },
+    cookie: token,
+    env: {
+      ...TEST_ENV,
+      PI_API_KEY: 'pi-key-present',
+      PEGPAY_API_KEY: 'pegpay-key-present',
+      PEGPAY: { fetch: async () => new Response(JSON.stringify({ piUsdRate: 0.2 }), { status: 200 }) },
+    },
+  });
+  assert.equal(configured.status, 200);
+  const ok = await configured.json();
+  assert.equal(ok.status, 'ready_for_pi_wallet');
+  assert.equal(ok.rateUsdPerPi, 0.2);
 });

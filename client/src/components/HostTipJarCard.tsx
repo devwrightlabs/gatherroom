@@ -53,8 +53,16 @@ export function HostTipJarCard({ roomCode, hostPiHandle, receipts, onUpdated, on
       method: 'POST',
       body: JSON.stringify({ confirmReceiptId: id }),
     });
-    onUpdated(res.tipReceipts);
-    onToast('Confirmed direct gift receipt');
+    try {
+      const res = await apiJson<{ tipReceipts: TipReceiptItem[] }>('/api/rooms/' + roomCode + '/tips', {
+        method: 'POST',
+        body: JSON.stringify({ confirmReceiptId: id }),
+      });
+      onUpdated(res.tipReceipts);
+      onToast('Confirmed direct gift receipt');
+    } catch {
+      onToast('Only the host or a co-host can confirm a gift receipt.');
+    }
   }
 
   return (

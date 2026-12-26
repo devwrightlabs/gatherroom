@@ -12,7 +12,7 @@ import {
   PlayCircle,
   ShieldCheck,
 } from 'lucide-react';
-import { apiJson, usePageMeta, type RoomData } from '../utils/api';
+import { apiJson, rememberCohostTokenFromUrl, usePageMeta, type RoomData } from '../utils/api';
 import { ErrorStateCard, LoadingSkeletonGrid } from '../components/StateViews';
 
 interface Props {
@@ -51,6 +51,10 @@ export function BigScreenPage({ onToast }: Props) {
     } finally {
       setLoading(false);
     }
+  }, [activeCode]);
+
+  useEffect(() => {
+    rememberCohostTokenFromUrl(activeCode);
   }, [activeCode]);
 
   useEffect(() => {

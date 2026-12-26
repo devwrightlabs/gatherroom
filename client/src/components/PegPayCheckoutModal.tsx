@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { ShieldCheck, Sparkles } from 'lucide-react';
 import { formatPiPrice, type PegPayTier } from '../utils/pegpay';
-import { apiJson } from '../utils/api';
+import { ApiError, apiJson } from '../utils/api';
+import { signInWithPi } from '../utils/piSdk';
 
 interface Props {
   tier: PegPayTier | null;
@@ -20,6 +21,8 @@ interface Props {
 export function PegPayCheckoutModal({ tier, onClose, onSuccess }: Props) {
   const [submitting, setSubmitting] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [needsSignIn, setNeedsSignIn] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
 
   if (!tier) return null;
   const price = formatPiPrice(tier.usdCents);
@@ -34,6 +37,7 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess }: Props) {
         method: 'POST',
         body: JSON.stringify({ sku: tier.sku }),
       });
+      setNeedsSignIn(false);
       onSuccess(
         isFree
           ? 'Activated Free Room pass — ready to host!'
@@ -41,9 +45,33 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess }: Props) {
       );
       onClose();
     } catch (e: any) {
-      setErr(String(e?.message || 'Could not prepare checkout'));
+      if (e instanceof ApiError && e.status === 401) {
+        setNeedsSignIn(true);
+        setErr('Sign in with Pi to continue checkout. Nothing was charged and your selection is saved.');
+      } else if (e instanceof ApiError && (e.status === 503 || e.code === 'BILLING_RAIL_UNAVAILABLE')) {
+        setNeedsSignIn(false);
+        setErr(
+          'Pi checkout is not available right now. Nothing was charged, and your selection and event data are safe. Please try again later.'
+        );
+      } else {
+        setErr(String(e?.message || 'Could not prepare checkout. Nothing was charged — please try again.'));
+      }
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleSignIn() {
+    setSigningIn(true);
+    try {
+      await signInWithPi();
+      setNeedsSignIn(false);
+      setErr(null);
+      await handleConfirm();
+    } catch (e: any) {
+      setErr(String(e?.message || 'Pi sign-in did not complete. Nothing was charged.'));
+    } finally {
+      setSigningIn(false);
     }
   }
 
@@ -97,9 +125,19 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess }: Props) {
         </div>
 
         {err && (
-          <p role="alert" className="mt-3 text-sm font-medium text-[#B91C1C]">
-            {err}
-          </p>
+          <div role="alert" className="mt-3 rounded-2xl border border-[#B91C1C]/20 bg-[#FEF2F2] p-3.5 text-sm font-medium text-[#991B1B]">
+            <p>{err}</p>
+            {needsSignIn && (
+              <button
+                type="button"
+                onClick={handleSignIn}
+                disabled={signingIn}
+                className="mt-3 inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-[#14162B] px-4 text-sm font-bold text-white disabled:opacity-60"
+              >
+                {signingIn ? 'Opening Pi...' : 'Sign in with Pi'}
+              </button>
+            )}
+          </div>
         )}
 
         {/* Thumb-zone single primary CTA naming exact Pi amount + quiet Cancel */}

@@ -112,7 +112,7 @@ export interface RoomData {
   guestLimit: number;
   photoLimit: number;
   retentionDays: number;
-  cohostToken: string;
+  cohostToken?: string;
   announcement: string;
   createdAt: string;
   guests: GuestItem[];
@@ -144,15 +144,61 @@ export interface LeagueData {
   }[];
 }
 
+export class ApiError extends Error {
+  status: number;
+  code: string;
+  constructor(message: string, status: number, code: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const COHOST_STORAGE_PREFIX = 'gatherroom_cohost_';
+
+/** Remember a ?cohost=<token> link for this room so host actions can send x-cohost-token. */
+export function rememberCohostTokenFromUrl(code: string): void {
+  if (typeof window === 'undefined' || !code) return;
+  try {
+    const token = new URLSearchParams(window.location.search).get('cohost');
+    if (token && token.trim()) {
+      window.sessionStorage.setItem(COHOST_STORAGE_PREFIX + code.toUpperCase(), token.trim());
+    }
+  } catch {
+    // sessionStorage may be unavailable (private mode); host session cookie still works
+  }
+}
+
+export function getStoredCohostToken(code: string): string {
+  if (typeof window === 'undefined' || !code) return '';
+  try {
+    return window.sessionStorage.getItem(COHOST_STORAGE_PREFIX + code.toUpperCase()) || '';
+  } catch {
+    return '';
+  }
+}
+
+function cohostHeaderFor(path: string): Record<string, string> {
+  const m = path.match(/\/api\/rooms\/([A-Za-z0-9_-]+)/);
+  if (!m) return {};
+  const token = getStoredCohostToken(m[1]);
+  return token ? { 'x-cohost-token': token } : {};
+}
+
 export async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     credentials: 'include',
-    headers: { 'content-type': 'application/json', ...(init?.headers || {}) },
     ...init,
+    headers: { 'content-type': 'application/json', ...cohostHeaderFor(path), ...(init?.headers || {}) },
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data?.error || 'Request failed (HTTP ' + res.status + ')');
+    throw new ApiError(
+      data?.message || data?.error || 'Request failed (HTTP ' + res.status + ')',
+      res.status,
+      typeof data?.error === 'string' ? data.error : ''
+    );
   }
   return data as T;
 }

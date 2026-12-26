@@ -21,8 +21,10 @@ import {
   Vote,
 } from 'lucide-react';
 import {
+  ApiError,
   apiJson,
   buildScheduleIcs,
+  rememberCohostTokenFromUrl,
   triggerFileDownload,
   usePageMeta,
   type RoomData,
@@ -32,8 +34,11 @@ import { compressPhotoFile } from '../utils/imageCompress';
 import { generateSafeAutoName, sanitizeGuestText } from '../utils/triviaTools';
 import { EmptyStateCard, ErrorStateCard, LoadingSkeletonGrid } from '../components/StateViews';
 import { HostTipJarCard } from '../components/HostTipJarCard';
+import { signInWithPi, type PiUser } from '../utils/piSdk';
 
 interface Props {
+  user: PiUser | null;
+  onSignedIn: (user: PiUser) => void;
   onToast: (kind: 'success' | 'error', text: string) => void;
 }
 
@@ -54,7 +59,7 @@ const ROOM_MODES = [
   { id: 'raffle', label: 'Raffle Wheel' },
 ];
 
-export function HostRoomPage({ onToast }: Props) {
+export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
   const { code } = useParams();
   const navigate = useNavigate();
   const activeCode = (code || 'DEMO26').toUpperCase();
@@ -77,6 +82,8 @@ export function HostRoomPage({ onToast }: Props) {
   const [newApproval, setNewApproval] = useState(true);
   const [newSafeNames, setNewSafeNames] = useState(true);
   const [creating, setCreating] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
+  const [signInError, setSignInError] = useState<string | null>(null);
 
   // Guest photo upload form state
   const [caption, setCaption] = useState('');
@@ -105,8 +112,24 @@ export function HostRoomPage({ onToast }: Props) {
   }, [activeCode]);
 
   useEffect(() => {
+    rememberCohostTokenFromUrl(activeCode);
     loadRoom();
-  }, [loadRoom]);
+  }, [loadRoom, activeCode]);
+
+  async function handleSignIn() {
+    setSigningIn(true);
+    setSignInError(null);
+    try {
+      const res = await signInWithPi();
+      onSignedIn(res.user);
+      onToast('success', 'Signed in with Pi as @' + res.user.username);
+      loadRoom();
+    } catch (err: any) {
+      setSignInError(String(err?.message || 'Pi sign-in did not complete. Please try again.'));
+    } finally {
+      setSigningIn(false);
+    }
+  }
 
   useEffect(() => {
     QRCode.toDataURL(joinUrl, { width: 220, margin: 1 })
@@ -136,7 +159,12 @@ export function HostRoomPage({ onToast }: Props) {
       onToast('success', 'Created Room ' + res.room.code + '!');
       navigate('/room/' + res.room.code);
     } catch (err: any) {
-      onToast('error', String(err?.message || 'Could not create room'));
+      onToast(
+        'error',
+        err instanceof ApiError && err.status === 401
+          ? 'Sign in with Pi to create your event room.'
+          : String(err?.message || 'Could not create room')
+      );
     } finally {
       setCreating(false);
     }
@@ -262,6 +290,36 @@ export function HostRoomPage({ onToast }: Props) {
             </span>
           </div>
 
+          {!user ? (
+            <div className="mt-5 rounded-2xl border border-[#14162B]/10 bg-[#FAF8F5] p-5 text-center sm:text-left">
+              <h2 className="text-base font-extrabold text-[#14162B]">Sign in with Pi to create your room</h2>
+              <p className="mt-1 text-sm text-[#525870]">
+                Your room is tied to your verified Pi account so only you and co-hosts you invite can
+                moderate photos, switch modes, or run the raffle. Guests never need to sign in.
+              </p>
+              <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center">
+                <button
+                  type="button"
+                  onClick={handleSignIn}
+                  disabled={signingIn}
+                  className="inline-flex min-h-[52px] items-center justify-center rounded-2xl bg-[#F05A3B] px-6 text-base font-extrabold text-white shadow-md transition hover:bg-[#D94527] disabled:opacity-60"
+                >
+                  {signingIn ? 'Opening Pi...' : 'Sign in with Pi'}
+                </button>
+                <Link
+                  to="/room/DEMO26"
+                  className="inline-flex min-h-[48px] items-center justify-center rounded-2xl border border-[#14162B]/15 px-5 text-sm font-bold text-[#14162B] hover:bg-white"
+                >
+                  Preview the DEMO26 room
+                </Link>
+              </div>
+              {signInError && (
+                <p role="alert" className="mt-3 text-sm font-medium text-[#B91C1C]">
+                  {signInError}
+                </p>
+              )}
+            </div>
+          ) : (
           <form onSubmit={handleCreateRoom} className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="sm:col-span-2">
               <label htmlFor="event-title" className="block text-xs font-bold uppercase tracking-wider text-[#525870]">
@@ -342,6 +400,7 @@ export function HostRoomPage({ onToast }: Props) {
               </button>
             </div>
           </form>
+          )}
         </section>
       )}
 
@@ -526,6 +585,7 @@ export function HostRoomPage({ onToast }: Props) {
 
               {/* Co-Host Link & 1-Tap Kick */}
               <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-[#14162B]/10 pt-4">
+                {room.cohostToken && (
                 <button
                   type="button"
                   onClick={() =>
@@ -536,6 +596,7 @@ export function HostRoomPage({ onToast }: Props) {
                   <Copy className="h-4 w-4" aria-hidden="true" />
                   Copy Co-Host Link
                 </button>
+                )}
 
                 <div className="flex flex-wrap items-center gap-2">
                   {activeGuests.slice(0, 3).map((g) => (

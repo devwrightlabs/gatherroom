@@ -480,20 +480,138 @@ function generateRoomCode() {
   return memRooms.has(code) ? generateRoomCode() : code;
 }
 
-function computePiQuote(usdCents) {
+// ── Live Public PegPay Rate (Service Binding first, public URL fallback) ─────
+// Mirrors PLU-Lumina 46ce7ba / BazaarNet a50889e: when env.PEGPAY is a Cloudflare
+// Service Binding (PEGPAY -> pi-gateway), GET /v1/dashboard/price goes to
+// https://pegpay.internal through the binding (avoids pages.dev -> pages.dev Error 1042).
+const DEFAULT_PEGPAY_API_URL = 'https://pi-gateway-app.pages.dev';
+const PEGPAY_SERVICE_ORIGIN = 'https://pegpay.internal';
+const PEGPAY_TIMEOUT_MS = 4500;
+const PEGPAY_LAST_KNOWN_TTL_MS = 15 * 60 * 1000;
+const pegPayLastKnownRates = new Map();
+
+export function resetPegPayRateCache() {
+  pegPayLastKnownRates.clear();
+}
+
+export function getPegPayTransport(env) {
+  const useBinding = Boolean(env && env.PEGPAY && typeof env.PEGPAY.fetch === 'function');
+  const rawUrl = env && typeof env.PEGPAY_API_URL === 'string' ? env.PEGPAY_API_URL.trim() : '';
+  const publicBase = (rawUrl || DEFAULT_PEGPAY_API_URL).replace(/\/+$/, '');
+  return {
+    useBinding,
+    url: (useBinding ? PEGPAY_SERVICE_ORIGIN : publicBase) + '/v1/dashboard/price',
+    cacheKey: useBinding ? 'service:PEGPAY' : publicBase,
+  };
+}
+
+/**
+ * Fetch the live Pi/USD rate from PegPay GET /v1/dashboard/price.
+ * 4.5s timeout; on failure uses the 15-minute last-known-good rate, then the static reference rate.
+ */
+export async function fetchPegPayPiUsdRate(env, fetchImpl = fetch) {
+  const t = getPegPayTransport(env);
+  try {
+    const init = {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(PEGPAY_TIMEOUT_MS) : undefined,
+    };
+    const res = t.useBinding ? await env.PEGPAY.fetch(t.url, init) : await fetchImpl(t.url, init);
+    if (res && res.ok) {
+      const data = await res.json().catch(() => null);
+      const rawRate = data && typeof data === 'object' ? (data.piUsdRate ?? data.priceUsd) : null;
+      const rate = typeof rawRate === 'number' ? rawRate : typeof rawRate === 'string' && rawRate.trim() ? Number(rawRate) : NaN;
+      if (Number.isFinite(rate) && rate > 0) {
+        pegPayLastKnownRates.set(t.cacheKey, { rate, savedAt: Date.now() });
+        return { piUsdRate: rate, rateSource: 'pegpay', transport: t.useBinding ? 'service_binding' : 'public_url' };
+      }
+    }
+  } catch {
+    // fall through to cached / reference rate
+  }
+  const cached = pegPayLastKnownRates.get(t.cacheKey);
+  if (cached && Date.now() - cached.savedAt <= PEGPAY_LAST_KNOWN_TTL_MS && cached.rate > 0) {
+    return { piUsdRate: cached.rate, rateSource: 'last_known', transport: t.useBinding ? 'service_binding' : 'public_url' };
+  }
+  return { piUsdRate: REFERENCE_PI_USD, rateSource: 'fallback', transport: t.useBinding ? 'service_binding' : 'public_url' };
+}
+
+function computePiQuote(usdCents, rateInfo) {
+  const rate = rateInfo && Number.isFinite(rateInfo.piUsdRate) && rateInfo.piUsdRate > 0 ? rateInfo.piUsdRate : REFERENCE_PI_USD;
+  const meta = { rateSource: (rateInfo && rateInfo.rateSource) || 'fallback' };
   if (usdCents <= 0) {
-    return { piSubtotal: '0.00', piNetworkFee: '0.00', piTotal: '0.00', rateUsdPerPi: REFERENCE_PI_USD };
+    return { piSubtotal: '0.00', piNetworkFee: '0.00', piTotal: '0.00', rateUsdPerPi: rate, ...meta };
   }
   const usd = usdCents / 100;
-  const subtotal = usd / REFERENCE_PI_USD;
+  const subtotal = usd / rate;
   const networkFee = 0.01;
   const total = subtotal + networkFee;
   return {
     piSubtotal: subtotal.toFixed(2),
     piNetworkFee: networkFee.toFixed(2),
     piTotal: total.toFixed(2),
-    rateUsdPerPi: REFERENCE_PI_USD,
+    rateUsdPerPi: rate,
+    ...meta,
   };
+}
+
+// ── Host / Co-Host Authorization ─────────────────────────────────────────────
+const DEMO_ROOM_CODES = new Set(['DEMO', 'DEMO26']);
+
+export function isDemoRoomCode(code) {
+  return DEMO_ROOM_CODES.has(String(code || '').toUpperCase());
+}
+
+function generateCohostToken() {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return 'ch_' + base64UrlEncode(bytes);
+}
+
+function readSuppliedCohostToken(req, body) {
+  const header = (req.headers.get('x-cohost-token') || '').trim();
+  if (header) return header;
+  if (body && typeof body.cohostToken === 'string') return body.cohostToken.trim();
+  return '';
+}
+
+/**
+ * Real rooms: host = verified Pi session with session.uid === room.hostUid,
+ * or a valid room cohostToken (x-cohost-token header or cohostToken body field).
+ * 401 when no credential supplied; 403 when a credential is supplied but not authorized.
+ * Seeded DEMO / DEMO26 rooms stay open for sandbox preview.
+ */
+async function authorizeHostAction(req, env, room, body) {
+  if (isDemoRoomCode(room.code)) return { ok: true, role: 'demo' };
+  const session = await verifySessionToken(env, readCookieSession(req));
+  if (session && session.uid === room.hostUid) return { ok: true, role: 'host', session };
+  const supplied = readSuppliedCohostToken(req, body);
+  if (supplied && typeof room.cohostToken === 'string' && room.cohostToken && safeEqual(supplied, room.cohostToken)) {
+    return { ok: true, role: 'cohost', session };
+  }
+  if (supplied || session) {
+    return {
+      ok: false,
+      response: json({ error: 'FORBIDDEN', message: 'Only the room host or a co-host can do this.' }, 403),
+    };
+  }
+  return {
+    ok: false,
+    response: json({ error: 'UNAUTHORIZED', message: 'Sign in with Pi as the host, or use a co-host link.' }, 401),
+  };
+}
+
+async function viewerMaySeeCohostToken(req, env, room, body) {
+  if (isDemoRoomCode(room.code)) return true;
+  const auth = await authorizeHostAction(req, env, room, body);
+  return auth.ok;
+}
+
+function roomView(room, includeCohost) {
+  if (includeCohost) return room;
+  const { cohostToken, ...rest } = room;
+  return rest;
 }
 
 async function readJsonBody(req) {
@@ -563,13 +681,16 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
   }
 
   if (p === '/api/rooms' && m === 'POST') {
+    const session = await verifySessionToken(env, readCookieSession(req));
+    if (!session) {
+      return json({ error: 'UNAUTHORIZED', message: 'Sign in with Pi to create an event room.' }, 401);
+    }
     const body = await readJsonBody(req);
     const title = String(body?.title || '').trim().slice(0, 80);
     if (!title) return json({ error: 'Room title is required' }, 400);
     const code = generateRoomCode();
-    const session = await verifySessionToken(env, readCookieSession(req));
-    const hostUsername = session?.username || String(body?.hostName || 'event_host').trim().slice(0, 32);
-    const hostPiHandle = String(body?.hostPiHandle || ('@' + hostUsername.replace(/^@/, ''))).slice(0, 40);
+    const hostUsername = session.username;
+    const hostPiHandle = ('@' + hostUsername.replace(/^@/, '')).slice(0, 40);
     const base = createSeededRoom(code);
     const room = {
       ...base,
@@ -577,7 +698,8 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
       code,
       title,
       eventType: String(body?.eventType || 'wedding').slice(0, 24),
-      hostUid: session?.uid || 'guest_host_' + code.toLowerCase(),
+      hostUid: session.uid,
+      cohostToken: generateCohostToken(),
       hostUsername,
       hostPiHandle,
       approvalMode: body?.approvalMode !== false,
@@ -589,7 +711,7 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
       announcement: 'Welcome to ' + title + '! Scan the QR code to share photos and join live trivia.',
     };
     memRooms.set(code, room);
-    return json({ room }, 201);
+    return json({ room }, 201); // creator is the verified host, so cohostToken is included
   }
 
   if (seg[1] === 'rooms' && seg[2]) {
@@ -598,11 +720,14 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
     if (!room) return json({ error: 'Room not found' }, 404);
 
     if (seg.length === 3 && m === 'GET') {
-      return json({ room });
+      const includeCohost = await viewerMaySeeCohostToken(req, env, room, null);
+      return json({ room: roomView(room, includeCohost) });
     }
 
     if (seg[3] === 'command' && m === 'POST') {
       const body = await readJsonBody(req);
+      const auth = await authorizeHostAction(req, env, room, body);
+      if (!auth.ok) return auth.response;
       if (typeof body.activeMode === 'string') room.activeMode = body.activeMode;
       if (typeof body.approvalMode === 'boolean') room.approvalMode = body.approvalMode;
       if (typeof body.isFrozen === 'boolean') room.isFrozen = body.isFrozen;
@@ -612,7 +737,7 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
         const g = room.guests.find((x) => x.sessionId === body.kickSessionId);
         if (g) g.isKicked = true;
       }
-      return json({ room });
+      return json({ room: roomView(room, await viewerMaySeeCohostToken(req, env, room, body)) });
     }
 
     if (seg[3] === 'photos' && seg.length === 4 && m === 'POST') {
@@ -637,17 +762,19 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
         createdAt: new Date().toISOString(),
       };
       room.photos.unshift(photo);
-      return json({ photo, room }, 201);
+      return json({ photo, room: roomView(room, await viewerMaySeeCohostToken(req, env, room, null)) }, 201);
     }
 
     if (seg[3] === 'photos' && seg[4] && seg[5] === 'moderate' && m === 'POST') {
       const body = await readJsonBody(req);
+      const auth = await authorizeHostAction(req, env, room, body);
+      if (!auth.ok) return auth.response;
       const ph = room.photos.find((x) => x.id === seg[4]);
       if (!ph) return json({ error: 'Photo not found' }, 404);
       if (body.status === 'approved' || body.status === 'hidden' || body.status === 'pending') {
         ph.status = body.status;
       }
-      return json({ photo: ph, room });
+      return json({ photo: ph, room: roomView(room, true) });
     }
 
     if (seg[3] === 'photos' && seg[4] && seg[5] === 'heart' && m === 'POST') {
@@ -733,6 +860,8 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
 
     if (seg[3] === 'raffle' && m === 'POST') {
       const body = await readJsonBody(req);
+      const auth = await authorizeHostAction(req, env, room, body);
+      if (!auth.ok) return auth.response;
       const eligible = room.guests.filter((g) => !g.isKicked);
       const winnerName =
         String(body?.winnerName || '').trim() ||
@@ -767,6 +896,8 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
     if (seg[3] === 'tips' && m === 'POST') {
       const body = await readJsonBody(req);
       if (body?.confirmReceiptId) {
+        const auth = await authorizeHostAction(req, env, room, body);
+        if (!auth.ok) return auth.response;
         const rec = room.tipReceipts.find((t) => t.id === body.confirmReceiptId);
         if (!rec) return json({ error: 'Receipt not found' }, 404);
         rec.hostConfirmed = true;
@@ -793,7 +924,7 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
     const sku = m === 'GET' ? url.searchParams.get('sku') || 'event_pass' : (await readJsonBody(req))?.sku || 'event_pass';
     const item = PEGPAY_CATALOG.find((x) => x.sku === sku);
     if (!item) return json({ error: 'Unknown SKU' }, 404);
-    const quote = computePiQuote(item.usdCents);
+    const quote = computePiQuote(item.usdCents, await fetchPegPayPiUsdRate(env, fetchImpl));
     return json({
       sku: item.sku,
       name: item.name,
@@ -804,10 +935,25 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
   }
 
   if (p === '/api/pegpay/checkout' && m === 'POST') {
+    const session = await verifySessionToken(env, readCookieSession(req));
+    if (!session) {
+      return json({ error: 'UNAUTHORIZED', message: 'Sign in with Pi to check out.' }, 401);
+    }
+    const piKey = env && typeof env.PI_API_KEY === 'string' ? env.PI_API_KEY.trim() : '';
+    const pegpayKey = env && typeof env.PEGPAY_API_KEY === 'string' ? env.PEGPAY_API_KEY.trim() : '';
+    if (!piKey || !pegpayKey) {
+      return json(
+        {
+          error: 'BILLING_RAIL_UNAVAILABLE',
+          message: 'Pi checkout is not available right now. Nothing was charged and your selection is safe.',
+        },
+        503
+      );
+    }
     const body = await readJsonBody(req);
     const item = PEGPAY_CATALOG.find((x) => x.sku === body?.sku);
     if (!item) return json({ error: 'Unknown SKU' }, 404);
-    const quote = computePiQuote(item.usdCents);
+    const quote = computePiQuote(item.usdCents, await fetchPegPayPiUsdRate(env, fetchImpl));
     return json({
       orderId: 'pp_' + crypto.randomUUID().slice(0, 10),
       sku: item.sku,

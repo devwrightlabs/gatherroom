@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import {
   apiJson,
+  rememberCohostTokenFromUrl,
   triggerFileDownload,
   usePageMeta,
   type RoomData,
@@ -55,6 +56,10 @@ export function KeepsakesPage({ onToast }: Props) {
     } finally {
       setLoading(false);
     }
+  }, [activeCode]);
+
+  useEffect(() => {
+    rememberCohostTokenFromUrl(activeCode);
   }, [activeCode]);
 
   useEffect(() => {

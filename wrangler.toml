@@ -4,7 +4,7 @@ pages_build_output_dir = "client/dist"
 
 [vars]
 PI_API_URL = "https://api.minepi.com"
-PEGPAY_BASE_URL = "https://pegpay.devwright.app"
+PEGPAY_API_URL = "https://pi-gateway-app.pages.dev"
 
 # Bind in Cloudflare Pages / Workers dashboard for production:
 # [[d1_databases]]
@@ -23,3 +23,10 @@ PEGPAY_BASE_URL = "https://pegpay.devwright.app"
 # [[migrations]]
 # tag = "v1"
 # new_sqlite_classes = ["RoomHub"]
+
+# PegPay Service Binding (PEGPAY -> pi-gateway). Routes GET /v1/dashboard/price through
+# https://pegpay.internal to avoid Cloudflare Error 1042 on pages.dev -> pages.dev calls.
+# If the binding is absent, the worker falls back to PEGPAY_API_URL.
+[[services]]
+binding = "PEGPAY"
+service = "pi-gateway"

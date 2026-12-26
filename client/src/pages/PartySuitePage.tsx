@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import {
   apiJson,
+  rememberCohostTokenFromUrl,
   triggerFileDownload,
   usePageMeta,
   type RoomData,
@@ -99,6 +100,10 @@ export function PartySuitePage({ onToast }: Props) {
     } finally {
       setLoading(false);
     }
+  }, [activeCode]);
+
+  useEffect(() => {
+    rememberCohostTokenFromUrl(activeCode);
   }, [activeCode]);
 
   useEffect(() => {

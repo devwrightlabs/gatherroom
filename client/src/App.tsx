@@ -45,8 +45,8 @@ export function App() {
         <div className="flex-1">
           <Routes>
             <Route path="/" element={<HomePage user={user} onSignedIn={setUser} onToast={showToast} />} />
-            <Route path="/host" element={<HostRoomPage onToast={showToast} />} />
-            <Route path="/room/:code" element={<HostRoomPage onToast={showToast} />} />
+            <Route path="/host" element={<HostRoomPage user={user} onSignedIn={setUser} onToast={showToast} />} />
+            <Route path="/room/:code" element={<HostRoomPage user={user} onSignedIn={setUser} onToast={showToast} />} />
             <Route path="/room/:code/screen" element={<BigScreenPage onToast={showToast} />} />
             <Route path="/room/:code/play" element={<PartySuitePage onToast={showToast} />} />
             <Route path="/room/:code/keepsakes" element={<KeepsakesPage onToast={showToast} />} />
