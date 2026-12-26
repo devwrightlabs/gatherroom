@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://gatherroom.pages.dev/sitemap.xml

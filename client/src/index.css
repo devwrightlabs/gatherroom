@@ -1,0 +1,49 @@
+@import "tailwindcss";
+
+:root {
+  --gr-surface: #FAF8F5;
+  --gr-card: #FFFFFF;
+  --gr-ink: #14162B;
+  --gr-muted: #525870;
+  --gr-coral: #F05A3B;
+  --gr-coral-dark: #D94527;
+  --gr-emerald: #10B981;
+  --gr-gold: #EAB308;
+  --gr-screen-bg: #0B0D18;
+}
+
+html, body {
+  max-width: 100%;
+  overflow-x: hidden;
+  background-color: var(--gr-surface);
+  color: var(--gr-ink);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+.safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.safe-bottom {
+  padding-bottom: max(16px, env(safe-area-inset-bottom, 0px));
+}
+
+@keyframes floatUp {
+  0% { transform: translateY(0) scale(0.9); opacity: 0; }
+  15% { opacity: 1; }
+  100% { transform: translateY(-96px) scale(1.25); opacity: 0; }
+}
+
+.animate-float-up {
+  animation: floatUp 2.6s ease-out forwards;
+}
+
+@keyframes shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+.skeleton-shimmer {
+  background: linear-gradient(90deg, #ECE8E1 25%, #F7F4EE 50%, #ECE8E1 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.5s infinite linear;
+}

@@ -1,0 +1,16 @@
+{
+  "name": "gatherroom",
+  "version": "1.0.0",
+  "private": true,
+  "description": "GatherRoom — DevWright Labs Live Event OS (Photo Wall, Big-Screen TV, Party Trivia, Polls, Raffle, Guestbook & Leagues)",
+  "type": "module",
+  "scripts": {
+    "dev": "npm --prefix client run dev",
+    "build": "npm --prefix client run build",
+    "check:worker": "node --check pages/_worker.js",
+    "test:client": "npm --prefix client run test",
+    "test:worker": "node --test worker/__tests__/*.test.mjs",
+    "test": "npm run check:worker && npm run test:client && npm run test:worker"
+  },
+  "devDependencies": {}
+}

@@ -1,0 +1,25 @@
+name = "gatherroom-app"
+compatibility_date = "2026-01-15"
+pages_build_output_dir = "client/dist"
+
+[vars]
+PI_API_URL = "https://api.minepi.com"
+PEGPAY_BASE_URL = "https://pegpay.devwright.app"
+
+# Bind in Cloudflare Pages / Workers dashboard for production:
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "gatherroom-db"
+# database_id = "<provisioned-d1-id>"
+#
+# [[r2_buckets]]
+# binding = "MEDIA"
+# bucket_name = "gatherroom-media"
+#
+# [[durable_objects.bindings]]
+# name = "ROOM_HUB"
+# class_name = "RoomHub"
+#
+# [[migrations]]
+# tag = "v1"
+# new_sqlite_classes = ["RoomHub"]

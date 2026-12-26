@@ -1,0 +1,787 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import QRCode from 'qrcode';
+import {
+  BookHeart,
+  Calendar,
+  Camera,
+  Check,
+  Copy,
+  Download,
+  EyeOff,
+  Flame,
+  PauseCircle,
+  PlayCircle,
+  QrCode,
+  Shield,
+  Sparkles,
+  Tv,
+  Upload,
+  UserX,
+  Vote,
+} from 'lucide-react';
+import {
+  apiJson,
+  buildScheduleIcs,
+  triggerFileDownload,
+  usePageMeta,
+  type RoomData,
+} from '../utils/api';
+import { buildQrTableTentPdf } from '../utils/pdfTableTent';
+import { compressPhotoFile } from '../utils/imageCompress';
+import { generateSafeAutoName, sanitizeGuestText } from '../utils/triviaTools';
+import { EmptyStateCard, ErrorStateCard, LoadingSkeletonGrid } from '../components/StateViews';
+import { HostTipJarCard } from '../components/HostTipJarCard';
+
+interface Props {
+  onToast: (kind: 'success' | 'error', text: string) => void;
+}
+
+const EVENT_TYPES = [
+  { id: 'wedding', label: 'Wedding' },
+  { id: 'birthday', label: 'Birthday' },
+  { id: 'church', label: 'Church Event' },
+  { id: 'bar_trivia', label: 'Bar Trivia' },
+  { id: 'pi_meetup', label: 'Pi Meetup' },
+  { id: 'custom', label: 'Custom' },
+];
+
+const ROOM_MODES = [
+  { id: 'photos', label: 'Photo Wall' },
+  { id: 'slideshow', label: 'Live Slideshow' },
+  { id: 'trivia', label: 'Trivia' },
+  { id: 'polls', label: 'Polls' },
+  { id: 'raffle', label: 'Raffle Wheel' },
+];
+
+export function HostRoomPage({ onToast }: Props) {
+  const { code } = useParams();
+  const navigate = useNavigate();
+  const activeCode = (code || 'DEMO26').toUpperCase();
+
+  usePageMeta(
+    code
+      ? 'Room ' + activeCode + ' — Host Command Deck | GatherRoom'
+      : 'Host & Create Event Room | GatherRoom'
+  );
+
+  const [room, setRoom] = useState<RoomData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [qrUrl, setQrUrl] = useState<string>('');
+
+  // Create new room form state
+  const [newTitle, setNewTitle] = useState('');
+  const [newEventType, setNewEventType] = useState('wedding');
+  const [newHostName, setNewHostName] = useState('');
+  const [newApproval, setNewApproval] = useState(true);
+  const [newSafeNames, setNewSafeNames] = useState(true);
+  const [creating, setCreating] = useState(false);
+
+  // Guest photo upload form state
+  const [caption, setCaption] = useState('');
+  const [tableTag, setTableTag] = useState('Table 4');
+  const [guestName, setGuestName] = useState(() => generateSafeAutoName(1));
+  const [uploading, setUploading] = useState(false);
+  const [announcementInput, setAnnouncementInput] = useState('');
+
+  const joinUrl =
+    (typeof window !== 'undefined' ? window.location.origin : 'https://gatherroom.pages.dev') +
+    '/room/' +
+    activeCode;
+
+  const loadRoom = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await apiJson<{ room: RoomData }>('/api/rooms/' + activeCode);
+      setRoom(res.room);
+      setAnnouncementInput(res.room.announcement);
+    } catch (e: any) {
+      setError(String(e?.message || 'Could not load room'));
+    } finally {
+      setLoading(false);
+    }
+  }, [activeCode]);
+
+  useEffect(() => {
+    loadRoom();
+  }, [loadRoom]);
+
+  useEffect(() => {
+    QRCode.toDataURL(joinUrl, { width: 220, margin: 1 })
+      .then(setQrUrl)
+      .catch(() => setQrUrl(''));
+  }, [joinUrl]);
+
+  async function handleCreateRoom(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newTitle.trim()) {
+      onToast('error', 'Enter an event title to create your room.');
+      return;
+    }
+    setCreating(true);
+    try {
+      const res = await apiJson<{ room: RoomData }>('/api/rooms', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: newTitle.trim(),
+          eventType: newEventType,
+          hostName: newHostName.trim() || 'event_host',
+          approvalMode: newApproval,
+          safeNamesOnly: newSafeNames,
+        }),
+      });
+      setNewTitle('');
+      onToast('success', 'Created Room ' + res.room.code + '!');
+      navigate('/room/' + res.room.code);
+    } catch (err: any) {
+      onToast('error', String(err?.message || 'Could not create room'));
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  async function sendCommand(patch: Record<string, unknown>, toastMsg: string) {
+    if (!room) return;
+    try {
+      const res = await apiJson<{ room: RoomData }>('/api/rooms/' + room.code + '/command', {
+        method: 'POST',
+        body: JSON.stringify(patch),
+      });
+      setRoom(res.room);
+      onToast('success', toastMsg);
+    } catch (err: any) {
+      onToast('error', String(err?.message || 'Command failed'));
+    }
+  }
+
+  async function handlePhotoUpload(file?: File) {
+    if (!room) return;
+    setUploading(true);
+    try {
+      let dataUrl: string | undefined;
+      if (file) {
+        const compressed = await compressPhotoFile(file);
+        dataUrl = compressed.fullDataUrl;
+      }
+      const cleanName = room.safeNamesOnly
+        ? generateSafeAutoName(Date.now())
+        : sanitizeGuestText(guestName, 'Friendly Guest');
+      const cleanCaption = sanitizeGuestText(caption || 'Live moment from ' + tableTag, 'Live moment');
+      const res = await apiJson<{ room: RoomData }>('/api/rooms/' + room.code + '/photos', {
+        method: 'POST',
+        body: JSON.stringify({
+          guestName: cleanName,
+          caption: cleanCaption,
+          tableTag,
+          dataUrl,
+        }),
+      });
+      setRoom(res.room);
+      setCaption('');
+      onToast(
+        'success',
+        room.approvalMode ? 'Uploaded photo to Host Approval Queue!' : 'Posted photo live to wall!'
+      );
+    } catch (err: any) {
+      onToast('error', String(err?.message || 'Upload failed'));
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function moderatePhoto(photoId: string, status: 'approved' | 'hidden') {
+    if (!room) return;
+    try {
+      const res = await apiJson<{ room: RoomData }>(
+        '/api/rooms/' + room.code + '/photos/' + photoId + '/moderate',
+        { method: 'POST', body: JSON.stringify({ status }) }
+      );
+      setRoom(res.room);
+      onToast('success', status === 'approved' ? 'Approved photo for projector!' : 'Hidden photo from wall.');
+    } catch (err: any) {
+      onToast('error', String(err?.message || 'Moderation failed'));
+    }
+  }
+
+  function handleDownloadTableTentPdf() {
+    if (!room) return;
+    const pdfBytes = buildQrTableTentPdf({
+      roomTitle: room.title,
+      roomCode: room.code,
+      joinUrl,
+      tableNumber: tableTag,
+    });
+    const copy = new Uint8Array(pdfBytes.length);
+    copy.set(pdfBytes);
+    triggerFileDownload(
+      new Blob([copy.buffer], { type: 'application/pdf' }),
+      'GatherRoom-' + room.code + '-TableTent.pdf'
+    );
+    onToast('success', 'Downloaded Printable QR Table-Tent PDF!');
+  }
+
+  function handleExportScheduleIcs() {
+    if (!room) return;
+    const ics = buildScheduleIcs(room.title, room.schedule);
+    triggerFileDownload(
+      new Blob([ics], { type: 'text/calendar;charset=utf-8' }),
+      'GatherRoom-' + room.code + '-Schedule.ics'
+    );
+    onToast('success', 'Exported event schedule (.ics)');
+  }
+
+  async function copyLink(text: string, label: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      onToast('success', 'Copied ' + label + '!');
+    } catch {
+      onToast('success', label + ': ' + text);
+    }
+  }
+
+  const pendingPhotos = room ? room.photos.filter((p) => p.status === 'pending') : [];
+  const approvedPhotos = room ? room.photos.filter((p) => p.status === 'approved') : [];
+  const activeGuests = room ? room.guests.filter((g) => !g.isKicked) : [];
+
+  return (
+    <main id="main" className="mx-auto max-w-6xl space-y-8 px-4 py-6 sm:py-8">
+      {/* Create New Event Room Card */}
+      {!code && (
+        <section className="rounded-3xl border border-[#14162B]/10 bg-white p-6 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h1 className="text-2xl font-black text-[#14162B]">Create a Zero-Download Event Room</h1>
+              <p className="mt-1 text-sm text-[#525870]">
+                Get your 4-letter code, scannable QR, and printable Table-Tent PDF in 10 seconds.
+              </p>
+            </div>
+            <span className="rounded-full bg-[#10B981]/15 px-3 py-1 text-xs font-bold text-[#065F46]">
+              Free up to 15 guests
+            </span>
+          </div>
+
+          <form onSubmit={handleCreateRoom} className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              <label htmlFor="event-title" className="block text-xs font-bold uppercase tracking-wider text-[#525870]">
+                Event Title
+              </label>
+              <input
+                id="event-title"
+                type="text"
+                required
+                value={newTitle}
+                onChange={(e) => setNewTitle(e.target.value)}
+                placeholder="e.g. Elena’s 30th Birthday Bash or Friday Bar Trivia"
+                className="mt-1.5 min-h-[48px] w-full rounded-xl border border-[#14162B]/15 bg-[#FAF8F5] px-4 text-sm text-[#14162B]"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="event-type" className="block text-xs font-bold uppercase tracking-wider text-[#525870]">
+                Event Type
+              </label>
+              <select
+                id="event-type"
+                value={newEventType}
+                onChange={(e) => setNewEventType(e.target.value)}
+                className="mt-1.5 min-h-[48px] w-full rounded-xl border border-[#14162B]/15 bg-[#FAF8F5] px-4 text-sm font-semibold text-[#14162B]"
+              >
+                {EVENT_TYPES.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="host-name" className="block text-xs font-bold uppercase tracking-wider text-[#525870]">
+                Host Name / Pi Handle
+              </label>
+              <input
+                id="host-name"
+                type="text"
+                value={newHostName}
+                onChange={(e) => setNewHostName(e.target.value)}
+                placeholder="@your_pi_username"
+                className="mt-1.5 min-h-[48px] w-full rounded-xl border border-[#14162B]/15 bg-[#FAF8F5] px-4 text-sm text-[#14162B]"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-4 sm:col-span-2">
+              <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 text-sm font-semibold text-[#14162B]">
+                <input
+                  type="checkbox"
+                  checked={newApproval}
+                  onChange={(e) => setNewApproval(e.target.checked)}
+                  className="h-5 w-5 accent-[#F05A3B]"
+                />
+                Approval Mode ON (Recommended for projectors)
+              </label>
+              <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 text-sm font-semibold text-[#14162B]">
+                <input
+                  type="checkbox"
+                  checked={newSafeNames}
+                  onChange={(e) => setNewSafeNames(e.target.checked)}
+                  className="h-5 w-5 accent-[#F05A3B]"
+                />
+                Venue / Kid-Safe Auto-Names
+              </label>
+            </div>
+
+            <div className="sm:col-span-2">
+              <button
+                type="submit"
+                disabled={creating}
+                className="inline-flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl bg-[#F05A3B] px-6 text-base font-extrabold text-white shadow-md transition hover:bg-[#D94527] sm:w-auto"
+              >
+                <Sparkles className="h-5 w-5" aria-hidden="true" />
+                {creating ? 'Creating Room...' : 'Create Event Room & QR Code'}
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
+
+      {loading && <LoadingSkeletonGrid count={3} />}
+      {!loading && error && <ErrorStateCard message={error} onRetry={loadRoom} />}
+
+      {!loading && !error && room && (
+        <>
+          {/* Room Header + Quick Navigation */}
+          <section className="rounded-3xl bg-[#14162B] p-6 text-white shadow-lg">
+            <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-full bg-[#F05A3B] px-3 py-1 text-xs font-extrabold tracking-wider text-white">
+                    ROOM {room.code}
+                  </span>
+                  <span className="rounded-full bg-white/15 px-3 py-1 text-xs font-bold text-white">
+                    Mode: {room.activeMode.toUpperCase()}
+                  </span>
+                  {room.isFrozen && (
+                    <span className="rounded-full bg-[#EF4444] px-3 py-1 text-xs font-extrabold text-white">
+                      PROJECTOR FROZEN
+                    </span>
+                  )}
+                </div>
+                <h2 className="mt-3 text-2xl font-black sm:text-3xl">{room.title}</h2>
+                <p className="mt-1 text-sm text-white/75">
+                  Hosted by {room.hostPiHandle} • {activeGuests.length} guests checked in •{' '}
+                  {approvedPhotos.length} approved photos
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <Link
+                  to={'/room/' + room.code + '/screen'}
+                  className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-white px-4 text-sm font-extrabold text-[#14162B] hover:bg-[#FAF8F5]"
+                >
+                  <Tv className="h-4 w-4 text-[#F05A3B]" aria-hidden="true" />
+                  Big-Screen TV
+                </Link>
+                <Link
+                  to={'/room/' + room.code + '/play'}
+                  className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-[#F05A3B] px-4 text-sm font-extrabold text-white hover:bg-[#D94527]"
+                >
+                  <Vote className="h-4 w-4" aria-hidden="true" />
+                  Party Suite
+                </Link>
+                <Link
+                  to={'/room/' + room.code + '/keepsakes'}
+                  className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-white/20 bg-white/10 px-4 text-sm font-bold text-white hover:bg-white/15"
+                >
+                  <BookHeart className="h-4 w-4 text-[#EAB308]" aria-hidden="true" />
+                  Keepsakes
+                </Link>
+              </div>
+            </div>
+          </section>
+
+          {/* Host Command Deck + QR Table-Tent Studio */}
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1.25fr_0.75fr]">
+            {/* Host Command Deck */}
+            <section className="rounded-3xl border border-[#14162B]/10 bg-white p-6 shadow-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-lg font-extrabold text-[#14162B]">Host Command Deck</h3>
+                <button
+                  type="button"
+                  onClick={() =>
+                    sendCommand(
+                      { isFrozen: !room.isFrozen },
+                      room.isFrozen ? 'Unfroze projector & resumed uploads!' : 'FROZEN projector & paused submissions!'
+                    )
+                  }
+                  className={
+                    'inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 text-sm font-extrabold transition ' +
+                    (room.isFrozen
+                      ? 'bg-[#10B981] text-white hover:bg-[#059669]'
+                      : 'bg-[#DC2626] text-white hover:bg-[#B91C1C]')
+                  }
+                >
+                  {room.isFrozen ? (
+                    <>
+                      <PlayCircle className="h-4 w-4" aria-hidden="true" />
+                      Resume Screen
+                    </>
+                  ) : (
+                    <>
+                      <PauseCircle className="h-4 w-4" aria-hidden="true" />
+                      Freeze / Hide Panic
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {/* Mode Switcher */}
+              <div className="mt-4">
+                <p className="text-xs font-bold uppercase tracking-wider text-[#525870]">
+                  Switch Live Room Mode (All Guest Phones Follow)
+                </p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {ROOM_MODES.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => sendCommand({ activeMode: m.id }, 'Switched room to ' + m.label + '!')}
+                      className={
+                        'inline-flex min-h-[44px] items-center rounded-xl px-4 text-sm font-bold transition ' +
+                        (room.activeMode === m.id
+                          ? 'bg-[#14162B] text-white'
+                          : 'border border-[#14162B]/15 bg-[#FAF8F5] text-[#14162B] hover:bg-[#14162B]/5')
+                      }
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Safety Toggles */}
+              <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    sendCommand(
+                      { approvalMode: !room.approvalMode },
+                      !room.approvalMode ? 'Approval Mode turned ON' : 'Approval Mode turned OFF'
+                    )
+                  }
+                  className="flex min-h-[48px] items-center justify-between rounded-2xl border border-[#14162B]/12 bg-[#FAF8F5] px-4 py-3 text-left text-sm font-bold text-[#14162B]"
+                >
+                  <span className="flex items-center gap-2">
+                    <Shield className="h-4 w-4 text-[#10B981]" aria-hidden="true" />
+                    Approval Mode
+                  </span>
+                  <span className={room.approvalMode ? 'text-[#065F46]' : 'text-[#525870]'}>
+                    {room.approvalMode ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    sendCommand(
+                      { safeNamesOnly: !room.safeNamesOnly },
+                      !room.safeNamesOnly ? 'Kid/Venue-Safe Auto-Names ON' : 'Custom Guest Names Enabled'
+                    )
+                  }
+                  className="flex min-h-[48px] items-center justify-between rounded-2xl border border-[#14162B]/12 bg-[#FAF8F5] px-4 py-3 text-left text-sm font-bold text-[#14162B]"
+                >
+                  <span>Safe Auto-Names</span>
+                  <span className={room.safeNamesOnly ? 'text-[#065F46]' : 'text-[#525870]'}>
+                    {room.safeNamesOnly ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+              </div>
+
+              {/* Pinned Announcement */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  sendCommand({ announcement: announcementInput }, 'Updated pinned host announcement!');
+                }}
+                className="mt-5 flex flex-col gap-2 sm:flex-row"
+              >
+                <label htmlFor="host-announcement" className="sr-only">
+                  Pinned host announcement
+                </label>
+                <input
+                  id="host-announcement"
+                  type="text"
+                  value={announcementInput}
+                  onChange={(e) => setAnnouncementInput(e.target.value)}
+                  placeholder="Pin an announcement to the projector & guest phones..."
+                  className="min-h-[48px] flex-1 rounded-xl border border-[#14162B]/15 bg-[#FAF8F5] px-4 text-sm text-[#14162B]"
+                />
+                <button
+                  type="submit"
+                  className="inline-flex min-h-[48px] items-center justify-center rounded-xl bg-[#14162B] px-5 text-sm font-bold text-white hover:bg-[#23274A]"
+                >
+                  Pin Banner
+                </button>
+              </form>
+
+              {/* Co-Host Link & 1-Tap Kick */}
+              <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-[#14162B]/10 pt-4">
+                <button
+                  type="button"
+                  onClick={() =>
+                    copyLink(joinUrl + '?cohost=' + room.cohostToken, 'Co-Host Moderation Link')
+                  }
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#14162B]/15 px-3.5 text-xs font-bold text-[#14162B] hover:bg-[#14162B]/5"
+                >
+                  <Copy className="h-4 w-4" aria-hidden="true" />
+                  Copy Co-Host Link
+                </button>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {activeGuests.slice(0, 3).map((g) => (
+                    <button
+                      key={g.sessionId}
+                      type="button"
+                      onClick={() =>
+                        sendCommand({ kickSessionId: g.sessionId }, 'Removed ' + g.displayName + ' from room.')
+                      }
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-[#FAF8F5] px-3 text-xs font-semibold text-[#525870] hover:bg-[#FEE2E2] hover:text-[#991B1B]"
+                    >
+                      <UserX className="h-3.5 w-3.5" aria-hidden="true" />
+                      Kick {g.displayName}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </section>
+
+            {/* QR Code + Printable Table-Tent PDF Card */}
+            <section className="flex flex-col items-center rounded-3xl border border-[#14162B]/10 bg-white p-6 text-center shadow-xs">
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-[#F05A3B]/10 px-3 py-1 text-xs font-bold text-[#F05A3B]">
+                <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                One QR for Everything
+              </div>
+              <div className="mt-4 rounded-2xl border border-[#14162B]/10 bg-[#FAF8F5] p-3">
+                {qrUrl ? (
+                  <img src={qrUrl} alt={'QR code for room ' + room.code} className="h-44 w-44 rounded-xl" />
+                ) : (
+                  <div className="skeleton-shimmer h-44 w-44 rounded-xl" />
+                )}
+              </div>
+              <p className="mt-3 text-lg font-black tracking-widest text-[#14162B]">{room.code}</p>
+              <p className="mt-1 text-xs text-[#525870]">Works in Safari, Chrome &amp; Pi Browser</p>
+
+              <div className="mt-4 flex w-full flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={handleDownloadTableTentPdf}
+                  className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#F05A3B] px-4 text-sm font-extrabold text-white transition hover:bg-[#D94527]"
+                >
+                  <Download className="h-4 w-4" aria-hidden="true" />
+                  Download Printable QR Table-Tent PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => copyLink(joinUrl, 'Guest Room Link')}
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#14162B]/15 bg-[#FAF8F5] px-4 text-sm font-bold text-[#14162B] hover:bg-[#14162B]/5"
+                >
+                  <Copy className="h-4 w-4" aria-hidden="true" />
+                  Copy Guest Link
+                </button>
+              </div>
+            </section>
+          </div>
+
+          {/* Photo Upload + Host Approval Queue */}
+          <section className="rounded-3xl border border-[#14162B]/10 bg-white p-6 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-lg font-extrabold text-[#14162B]">Live Photo Wall &amp; Moderation Queue</h3>
+                <p className="text-xs text-[#525870]">
+                  Photos-only Sprint 1 • Auto-compressed &le;2560px JPEG • 25 photos/guest/hr limit
+                </p>
+              </div>
+              <span className="rounded-full bg-[#EAB308]/15 px-3 py-1 text-xs font-bold text-[#854D0E]">
+                {pendingPhotos.length} Pending Approval
+              </span>
+            </div>
+
+            {/* Guest Upload Bar */}
+            <div className="mt-4 grid grid-cols-1 gap-3 rounded-2xl bg-[#FAF8F5] p-4 sm:grid-cols-4">
+              <input
+                type="text"
+                value={guestName}
+                onChange={(e) => setGuestName(e.target.value)}
+                disabled={room.safeNamesOnly}
+                aria-label="Guest display name"
+                placeholder="Your name"
+                className="min-h-[44px] rounded-xl border border-[#14162B]/15 bg-white px-3 text-sm text-[#14162B] disabled:opacity-70"
+              />
+              <input
+                type="text"
+                value={caption}
+                onChange={(e) => setCaption(e.target.value)}
+                aria-label="Photo caption"
+                placeholder="Caption your moment..."
+                className="min-h-[44px] rounded-xl border border-[#14162B]/15 bg-white px-3 text-sm text-[#14162B] sm:col-span-2"
+              />
+              <div className="flex gap-2">
+                <label className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#14162B] px-3 text-xs font-extrabold text-white hover:bg-[#23274A]">
+                  <Upload className="h-4 w-4" aria-hidden="true" />
+                  <span>{uploading ? 'Uploading...' : 'Upload Photo'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="sr-only"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) handlePhotoUpload(f);
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={() => handlePhotoUpload()}
+                  className="inline-flex min-h-[44px] items-center justify-center rounded-xl bg-[#F05A3B] px-3 text-xs font-extrabold text-white hover:bg-[#D94527]"
+                >
+                  Quick Snap
+                </button>
+              </div>
+            </div>
+
+            {/* Pending Approval Queue */}
+            {pendingPhotos.length > 0 && (
+              <div className="mt-5">
+                <p className="text-xs font-bold uppercase tracking-wider text-[#B45309]">
+                  Waiting for Host Approval (Hidden from Big-Screen TV until approved)
+                </p>
+                <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {pendingPhotos.map((ph) => (
+                    <div key={ph.id} className="overflow-hidden rounded-2xl border border-[#EAB308]/40 bg-[#FFFBEB]">
+                      <img src={ph.dataUrl} alt={ph.caption} className="h-44 w-full object-cover" />
+                      <div className="p-3.5">
+                        <p className="text-sm font-bold text-[#14162B]">{ph.caption}</p>
+                        <p className="text-xs text-[#525870]">{ph.guestName} • {ph.tableTag || 'Main Hall'}</p>
+                        <div className="mt-3 flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => moderatePhoto(ph.id, 'approved')}
+                            className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#10B981] text-xs font-extrabold text-white hover:bg-[#059669]"
+                          >
+                            <Check className="h-4 w-4" aria-hidden="true" />
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => moderatePhoto(ph.id, 'hidden')}
+                            className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#14162B]/15 bg-white text-xs font-bold text-[#14162B]"
+                          >
+                            <EyeOff className="h-4 w-4" aria-hidden="true" />
+                            Hide
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Approved Live Photo Wall */}
+            <div className="mt-6">
+              <p className="text-xs font-bold uppercase tracking-wider text-[#065F46]">
+                Approved Live Photos ({approvedPhotos.length})
+              </p>
+              {approvedPhotos.length === 0 ? (
+                <div className="mt-3">
+                  <EmptyStateCard
+                    title="No approved photos yet"
+                    description="Upload the first snap or approve a guest photo above to light up the room."
+                    ctaLabel="Post First Quick Snap"
+                    onCta={() => handlePhotoUpload()}
+                  />
+                </div>
+              ) : (
+                <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {approvedPhotos.map((ph) => (
+                    <article key={ph.id} className="overflow-hidden rounded-2xl border border-[#14162B]/10 bg-white">
+                      <img src={ph.dataUrl} alt={ph.caption} className="h-48 w-full object-cover" />
+                      <div className="flex items-center justify-between gap-2 p-3.5">
+                        <div>
+                          <p className="text-sm font-bold text-[#14162B]">{ph.caption}</p>
+                          <p className="text-xs text-[#525870]">{ph.guestName} • {ph.tableTag || 'Main Hall'}</p>
+                        </div>
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[#F05A3B]/10 px-2.5 py-1 text-xs font-bold text-[#F05A3B]">
+                          <Flame className="h-3.5 w-3.5" aria-hidden="true" />
+                          {ph.hearts}
+                        </span>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* Schedule (.ics) + Zero-Custody Host Gift / Tip Jar */}
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <section className="rounded-3xl border border-[#14162B]/10 bg-white p-5 shadow-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Calendar className="h-5 w-5 text-[#F05A3B]" aria-hidden="true" />
+                  <h3 className="text-base font-extrabold text-[#14162B]">Live Event Schedule</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleExportScheduleIcs}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#14162B]/15 bg-[#FAF8F5] px-3.5 text-xs font-bold text-[#14162B] hover:bg-[#14162B]/5"
+                >
+                  <Download className="h-4 w-4" aria-hidden="true" />
+                  Add to Calendar (.ics)
+                </button>
+              </div>
+              <ol className="mt-4 space-y-3">
+                {room.schedule.map((item) => (
+                  <li key={item.id} className="flex items-start gap-3 rounded-2xl bg-[#FAF8F5] p-3.5">
+                    <span className="shrink-0 rounded-lg bg-[#14162B] px-2.5 py-1 text-xs font-extrabold text-white">
+                      {item.timeLabel}
+                    </span>
+                    <div>
+                      <p className="text-sm font-bold text-[#14162B]">{item.title}</p>
+                      <p className="text-xs text-[#525870]">{item.note}</p>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            </section>
+
+            <HostTipJarCard
+              roomCode={room.code}
+              hostPiHandle={room.hostPiHandle}
+              receipts={room.tipReceipts}
+              onUpdated={(tipReceipts) => setRoom((prev) => (prev ? { ...prev, tipReceipts } : prev))}
+              onToast={(msg) => onToast('success', msg)}
+            />
+          </div>
+
+          {/* Viral Guest Thank-You Footer Banner */}
+          <section className="flex flex-col items-center justify-between gap-3 rounded-2xl border border-[#F05A3B]/20 bg-[#FFF5F2] px-5 py-4 text-center sm:flex-row sm:text-left">
+            <div className="flex items-center gap-2.5">
+              <Camera className="h-5 w-5 text-[#F05A3B]" aria-hidden="true" />
+              <p className="text-sm font-bold text-[#14162B]">
+                Loving this live photo wall? Make your own GatherRoom for your next celebration.
+              </p>
+            </div>
+            <Link
+              to="/host"
+              className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-xl bg-[#F05A3B] px-4 text-xs font-extrabold text-white hover:bg-[#D94527]"
+            >
+              Make your own photo wall
+            </Link>
+          </section>
+        </>
+      )}
+    </main>
+  );
+}
