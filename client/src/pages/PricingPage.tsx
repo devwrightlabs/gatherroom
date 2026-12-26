@@ -1,6 +1,11 @@
 import { useState } from 'react';
-import { Check, ShieldCheck, Sparkles } from 'lucide-react';
-import { formatPiPrice, PEGPAY_TIERS, type PegPayTier } from '../utils/pegpay';
+import { AlertCircle, Check, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react';
+import { PEGPAY_TIERS, type PegPayTier } from '../utils/pegpay';
+import {
+  formatPiAmount,
+  quoteFreshnessLabel,
+  useLivePegPayQuotes,
+} from '../utils/liveQuote';
 import { PegPayCheckoutModal } from '../components/PegPayCheckoutModal';
 import { usePageMeta } from '../utils/api';
 
@@ -14,6 +19,8 @@ export function PricingPage({ onToast }: Props) {
   });
 
   const [selectedTier, setSelectedTier] = useState<PegPayTier | null>(null);
+  const { status, book, retry } = useLivePegPayQuotes();
+  const loading = status === 'loading';
 
   return (
     <main id="main" className="mx-auto max-w-6xl space-y-8 px-4 py-8">
@@ -31,9 +38,57 @@ export function PricingPage({ onToast }: Props) {
         </p>
       </section>
 
+      {/* Live PegPay quote status: freshness pill on success, reassuring error + Retry on failure */}
+      <div className="flex flex-col items-center gap-3" aria-live="polite">
+        {loading && (
+          <div className="flex items-center gap-2" aria-busy="true" data-testid="quote-loading">
+            <span className="skeleton-shimmer h-7 w-40 rounded-full" aria-hidden="true" />
+            <span className="sr-only">Loading live PegPay prices</span>
+          </div>
+        )}
+        {status === 'ready' && book && (
+          <div className="flex flex-wrap items-center justify-center gap-2" data-testid="quote-success">
+            <span
+              data-testid="rate-freshness-pill"
+              className="inline-flex min-h-[28px] items-center gap-1.5 rounded-full border border-[#10B981]/30 bg-[#10B981]/10 px-3 py-1 text-xs font-bold text-[#065F46]"
+            >
+              <span className="h-2 w-2 rounded-full bg-[#10B981]" aria-hidden="true" />
+              {quoteFreshnessLabel(book)}
+            </span>
+            <span className="text-xs font-semibold text-[#525870]">Powered by PegPay</span>
+          </div>
+        )}
+        {status === 'error' && book && (
+          <div
+            role="alert"
+            data-testid="quote-error"
+            className="flex w-full max-w-2xl flex-col items-center gap-3 rounded-2xl border border-[#F05A3B]/30 bg-white p-4 text-center sm:flex-row sm:text-left"
+          >
+            <AlertCircle className="h-6 w-6 shrink-0 text-[#F05A3B]" aria-hidden="true" />
+            <p className="flex-1 text-sm text-[#14162B]">
+              <strong>Live PegPay prices could not load.</strong> Nothing was charged. Showing{' '}
+              {book.origin === 'cached' ? 'your last cached PegPay quote' : 'a reference estimate'}, clearly
+              labeled below. Retry to load the live Pi amount.
+            </p>
+            <button
+              type="button"
+              onClick={retry}
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-2 rounded-xl bg-[#14162B] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#23274A]"
+            >
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              Retry
+            </button>
+          </div>
+        )}
+      </div>
+
       <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
         {PEGPAY_TIERS.map((tier) => {
-          const price = formatPiPrice(tier.usdCents);
+          const quote = book?.quotes[tier.sku];
+          const showSkeleton = loading || !quote;
+          const price = quote
+            ? { subtotal: quote.piSubtotal, fee: quote.piNetworkFee, total: quote.piTotal }
+            : { subtotal: '', fee: '', total: '' };
           const featured = tier.sku === 'event_pass';
           return (
             <article
@@ -64,16 +119,39 @@ export function PricingPage({ onToast }: Props) {
 
                 <h2 className="mt-4 text-xl font-black">{tier.name}</h2>
 
-                <div className="mt-3 flex items-baseline gap-1.5">
-                  <span className={'text-3xl font-black ' + (featured ? 'text-[#EAB308]' : 'text-[#14162B]')}>
-                    {tier.usdCents === 0 ? 'Free' : price.subtotal + ' Pi'}
-                  </span>
-                  {tier.usdCents > 0 && (
-                    <span className={'text-xs font-semibold ' + (featured ? 'text-white/70' : 'text-[#525870]')}>
-                      + 0.01 Pi network fee
-                    </span>
+                <div className="mt-3 flex min-h-[40px] flex-wrap items-baseline gap-1.5">
+                  {showSkeleton ? (
+                    <span
+                      className={'skeleton-shimmer h-9 w-36 rounded-lg ' + (featured ? 'opacity-40' : '')}
+                      aria-hidden="true"
+                      data-testid={'price-skeleton-' + tier.sku}
+                    />
+                  ) : (
+                    <>
+                      <span
+                        data-testid={'price-' + tier.sku}
+                        className={'text-3xl font-black ' + (featured ? 'text-[#EAB308]' : 'text-[#14162B]')}
+                      >
+                        {tier.usdCents === 0 ? 'Free' : formatPiAmount(price.subtotal)}
+                      </span>
+                      {tier.usdCents > 0 && (
+                        <span className={'text-xs font-semibold ' + (featured ? 'text-white/70' : 'text-[#525870]')}>
+                          + {formatPiAmount(price.fee)} network fee
+                        </span>
+                      )}
+                    </>
                   )}
                 </div>
+                {!showSkeleton && tier.usdCents > 0 && status === 'error' && book && (
+                  <span
+                    className={
+                      'mt-2 inline-flex items-center rounded-full px-2.5 py-1 text-xs font-bold ' +
+                      (featured ? 'bg-white/15 text-white' : 'bg-[#F05A3B]/10 text-[#B23A22]')
+                    }
+                  >
+                    {quoteFreshnessLabel(book, tier.sku)} — not live
+                  </span>
+                )}
 
                 <ul className="mt-5 space-y-2.5 text-sm">
                   {tier.highlights.map((h) => (
@@ -91,14 +169,20 @@ export function PricingPage({ onToast }: Props) {
               <button
                 type="button"
                 onClick={() => setSelectedTier(tier)}
+                disabled={showSkeleton && tier.usdCents > 0}
+                aria-busy={showSkeleton && tier.usdCents > 0}
                 className={
-                  'mt-6 inline-flex min-h-[48px] w-full items-center justify-center rounded-2xl px-4 text-sm font-extrabold transition ' +
+                  'mt-6 inline-flex min-h-[48px] w-full items-center justify-center rounded-2xl px-4 text-sm font-extrabold transition disabled:opacity-60 ' +
                   (featured
                     ? 'bg-[#F05A3B] text-white hover:bg-[#D94527]'
                     : 'bg-[#14162B] text-white hover:bg-[#23274A]')
                 }
               >
-                {tier.usdCents === 0 ? 'Start Free Room' : 'Checkout ' + price.total + ' Pi'}
+                {tier.usdCents === 0
+                  ? 'Start Free Room'
+                  : showSkeleton
+                    ? 'Loading live Pi price'
+                    : 'Checkout ' + formatPiAmount(price.total)}
               </button>
             </article>
           );
@@ -119,6 +203,7 @@ export function PricingPage({ onToast }: Props) {
         tier={selectedTier}
         onClose={() => setSelectedTier(null)}
         onSuccess={(msg) => onToast('success', msg)}
+        initialBook={book}
       />
     </main>
   );

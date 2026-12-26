@@ -922,6 +922,20 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
     return json({ leagues: memLeagues });
   }
 
+  // Batch live quotes for /pricing: one PegPay rate fetch shared by every tier so all cards
+  // (and the checkout modal) show the exact same Pi totals the server computes at checkout.
+  if (p === '/api/pegpay/quotes' && m === 'GET') {
+    const rateInfo = await fetchPegPayPiUsdRate(env, fetchImpl);
+    const quotedAt = new Date().toISOString();
+    return json({
+      quotes: PEGPAY_CATALOG.map((item) => ({ sku: item.sku, name: item.name, ...computePiQuote(item.usdCents, rateInfo) })),
+      rateSource: rateInfo.rateSource,
+      quotedAt,
+      attribution: 'Powered by PegPay',
+      custody: 'non-custodial',
+    });
+  }
+
   if (p === '/api/pegpay/quote' && (m === 'GET' || m === 'POST')) {
     const sku = m === 'GET' ? url.searchParams.get('sku') || 'event_pass' : (await readJsonBody(req))?.sku || 'event_pass';
     const item = PEGPAY_CATALOG.find((x) => x.sku === sku);

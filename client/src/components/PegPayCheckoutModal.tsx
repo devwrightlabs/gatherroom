@@ -1,6 +1,14 @@
-import { useState } from 'react';
-import { ShieldCheck, Sparkles } from 'lucide-react';
-import { formatPiPrice, type PegPayTier } from '../utils/pegpay';
+import { useCallback, useEffect, useState } from 'react';
+import { AlertCircle, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react';
+import { type PegPayTier } from '../utils/pegpay';
+import {
+  fallbackQuoteBook,
+  fetchLiveQuoteForSku,
+  formatPiAmount,
+  quoteFreshnessLabel,
+  type LiveQuote,
+  type QuoteBook,
+} from '../utils/liveQuote';
 import { ApiError, apiJson } from '../utils/api';
 import { signInWithPi } from '../utils/piSdk';
 
@@ -8,28 +16,88 @@ interface Props {
   tier: PegPayTier | null;
   onClose: () => void;
   onSuccess: (message: string) => void;
+  /** Quote book already loaded by /pricing, shown instantly while the modal re-checks the live quote. */
+  initialBook?: QuoteBook | null;
 }
+
+type ModalQuoteStatus = 'loading' | 'ready' | 'error';
 
 /**
  * High-trust Pi checkout screen:
- * - Itemized summary with upfront fee & exact total in Pi (Pi-only display)
+ * - Itemized summary with upfront fee & exact total in Pi, taken verbatim from the server's
+ *   live GET /api/pegpay/quote so the modal is 1:1 with what checkout charges (Pi-only display)
+ * - Loading skeleton, error + Retry with labeled cached/reference fallback, success with
+ *   "Powered by PegPay" attribution and a rate freshness pill
  * - Plain Pi Wallet reassurance
  * - Quiet text Cancel
  * - ONE thumb-zone CTA naming the exact Pi amount
- * - Subtle "Powered by PegPay" attribution
  */
-export function PegPayCheckoutModal({ tier, onClose, onSuccess }: Props) {
+export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: Props) {
   const [submitting, setSubmitting] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [needsSignIn, setNeedsSignIn] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
 
+  const [quoteStatus, setQuoteStatus] = useState<ModalQuoteStatus>('loading');
+  const [quote, setQuote] = useState<LiveQuote | null>(null);
+  const [quoteBook, setQuoteBook] = useState<QuoteBook | null>(null);
+  const [quoteAttempt, setQuoteAttempt] = useState(0);
+
+  const sku = tier?.sku ?? null;
+  const isFree = Boolean(tier && tier.usdCents <= 0);
+
+  useEffect(() => {
+    if (!sku) return;
+    let cancelled = false;
+    setErr(null);
+    setNeedsSignIn(false);
+    if (isFree) {
+      const free: LiveQuote = { sku, piSubtotal: '0.00', piNetworkFee: '0.00', piTotal: '0.00', rateSource: 'pegpay' };
+      setQuote(free);
+      setQuoteBook({ origin: 'live', quotes: { [sku]: free }, fetchedAt: Date.now() });
+      setQuoteStatus('ready');
+      return;
+    }
+    setQuoteStatus('loading');
+    // Show the pricing page's already-loaded quote while re-checking, but never a stale reference value.
+    if (initialBook && initialBook.origin === 'live' && initialBook.quotes[sku]) {
+      setQuote(initialBook.quotes[sku]);
+      setQuoteBook(initialBook);
+    } else {
+      setQuote(null);
+      setQuoteBook(null);
+    }
+    fetchLiveQuoteForSku(sku)
+      .then((q) => {
+        if (cancelled) return;
+        setQuote(q);
+        setQuoteBook({ origin: 'live', quotes: { [sku]: q }, fetchedAt: Date.now() });
+        setQuoteStatus('ready');
+      })
+      .catch(() => {
+        if (cancelled) return;
+        const fb = initialBook && initialBook.origin === 'live' ? initialBook : fallbackQuoteBook();
+        const fq = fb.quotes[sku] || null;
+        setQuote(fq);
+        setQuoteBook(fb.origin === 'live' ? { ...fb, origin: 'cached' } : fb);
+        setQuoteStatus('error');
+      });
+    return () => {
+      cancelled = true;
+    };
+    // initialBook is intentionally read only when the modal opens or retries.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sku, isFree, quoteAttempt]);
+
+  const retryQuote = useCallback(() => setQuoteAttempt((n) => n + 1), []);
+
   if (!tier) return null;
-  const price = formatPiPrice(tier.usdCents);
-  const isFree = tier.usdCents <= 0;
+
+  const quoteLoading = quoteStatus === 'loading' && !quote;
+  const priceReady = Boolean(quote) && !quoteLoading;
 
   async function handleConfirm() {
-    if (!tier) return;
+    if (!tier || !priceReady) return;
     setSubmitting(true);
     setErr(null);
     try {
@@ -41,7 +109,7 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess }: Props) {
       onSuccess(
         isFree
           ? 'Activated Free Room pass — ready to host!'
-          : 'Checkout ready in Pi Wallet for ' + res.piTotal + ' Pi (Order ' + res.orderId + ').'
+          : 'Checkout ready in Pi Wallet for ' + formatPiAmount(res.piTotal) + ' (Order ' + res.orderId + ').'
       );
       onClose();
     } catch (e: any) {
@@ -80,9 +148,9 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess }: Props) {
       role="dialog"
       aria-modal="true"
       aria-labelledby="pegpay-checkout-title"
-      className="fixed inset-0 z-50 flex items-end justify-center bg-[#14162B]/65 p-4 backdrop-blur-xs sm:items-center"
+      className="fixed inset-0 z-50 flex items-end justify-center overflow-y-auto bg-[#14162B]/65 p-4 backdrop-blur-xs sm:items-center"
     >
-      <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
+      <div className="max-h-[calc(100vh-32px)] w-full max-w-md overflow-y-auto rounded-3xl bg-white p-6 shadow-2xl">
         <div className="flex items-start justify-between gap-3">
           <div>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F05A3B]/10 px-3 py-1 text-xs font-bold text-[#F05A3B]">
@@ -98,22 +166,90 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess }: Props) {
           </span>
         </div>
 
+        {/* Rate freshness pill (success) */}
+        {!isFree && quoteStatus === 'ready' && quoteBook && (
+          <div className="mt-3" data-testid="modal-quote-success">
+            <span
+              data-testid="modal-rate-freshness-pill"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#10B981]/30 bg-[#10B981]/10 px-3 py-1 text-xs font-bold text-[#065F46]"
+            >
+              <span className="h-2 w-2 rounded-full bg-[#10B981]" aria-hidden="true" />
+              {quoteFreshnessLabel(quoteBook, tier.sku)}
+            </span>
+          </div>
+        )}
+
         {/* Itemized Summary */}
-        <div className="mt-5 rounded-2xl border border-[#14162B]/10 bg-[#FAF8F5] p-4">
-          <div className="flex items-center justify-between text-sm text-[#525870]">
-            <span>{tier.name} ({tier.retentionLabel})</span>
-            <span className="font-semibold text-[#14162B]">{price.subtotal} Pi</span>
-          </div>
-          <div className="mt-2 flex items-center justify-between text-sm text-[#525870]">
-            <span>Pi Network transaction fee</span>
-            <span className="font-semibold text-[#14162B]">{price.fee} Pi</span>
-          </div>
-          <div className="my-3 border-t border-[#14162B]/10" />
-          <div className="flex items-center justify-between text-base font-extrabold text-[#14162B]">
-            <span>Exact Total</span>
-            <span className="text-lg text-[#F05A3B]">{price.total} Pi</span>
-          </div>
+        <div className="mt-4 rounded-2xl border border-[#14162B]/10 bg-[#FAF8F5] p-4" aria-busy={quoteLoading}>
+          {quoteLoading ? (
+            <div className="space-y-3" data-testid="modal-quote-loading">
+              <div className="flex items-center justify-between gap-3">
+                <span className="skeleton-shimmer h-4 w-40 rounded-md" aria-hidden="true" />
+                <span className="skeleton-shimmer h-4 w-16 rounded-md" aria-hidden="true" />
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <span className="skeleton-shimmer h-4 w-44 rounded-md" aria-hidden="true" />
+                <span className="skeleton-shimmer h-4 w-14 rounded-md" aria-hidden="true" />
+              </div>
+              <div className="my-3 border-t border-[#14162B]/10" />
+              <div className="flex items-center justify-between gap-3">
+                <span className="skeleton-shimmer h-5 w-24 rounded-md" aria-hidden="true" />
+                <span className="skeleton-shimmer h-6 w-24 rounded-md" aria-hidden="true" />
+              </div>
+              <span className="sr-only">Loading live PegPay quote</span>
+            </div>
+          ) : quote ? (
+            <>
+              <div className="flex items-center justify-between gap-3 text-sm text-[#525870]">
+                <span>{tier.name} ({tier.retentionLabel})</span>
+                <span className="shrink-0 font-semibold text-[#14162B]" data-testid="modal-subtotal">
+                  {formatPiAmount(quote.piSubtotal)}
+                </span>
+              </div>
+              <div className="mt-2 flex items-center justify-between gap-3 text-sm text-[#525870]">
+                <span>Pi Network transaction fee</span>
+                <span className="shrink-0 font-semibold text-[#14162B]">{formatPiAmount(quote.piNetworkFee)}</span>
+              </div>
+              <div className="my-3 border-t border-[#14162B]/10" />
+              <div className="flex items-center justify-between gap-3 text-base font-extrabold text-[#14162B]">
+                <span>Exact Total</span>
+                <span className="shrink-0 text-lg text-[#F05A3B]" data-testid="modal-total">
+                  {formatPiAmount(quote.piTotal)}
+                </span>
+              </div>
+            </>
+          ) : (
+            <p className="text-sm text-[#525870]">Live Pi price unavailable.</p>
+          )}
         </div>
+
+        {/* Quote error: reassuring, Retry, labeled fallback */}
+        {!isFree && quoteStatus === 'error' && (
+          <div
+            role="alert"
+            data-testid="modal-quote-error"
+            className="mt-3 rounded-2xl border border-[#F05A3B]/30 bg-white p-3.5 text-sm text-[#14162B]"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#F05A3B]" aria-hidden="true" />
+              <p>
+                <strong>Live PegPay quote could not load.</strong> Nothing was charged.{' '}
+                {quoteBook?.origin === 'cached'
+                  ? 'The amount above is your last cached PegPay quote.'
+                  : 'The amount above is a reference estimate.'}{' '}
+                Retry to confirm the live Pi amount before paying.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={retryQuote}
+              className="mt-3 inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-2 rounded-xl border border-[#14162B]/15 bg-[#FAF8F5] px-4 text-sm font-bold text-[#14162B] hover:bg-white"
+            >
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              Retry live quote
+            </button>
+          </div>
+        )}
 
         {/* Plain Pi Wallet Reassurance */}
         <div className="mt-4 flex items-start gap-2.5 rounded-2xl bg-[#10B981]/10 p-3.5 text-xs text-[#065F46]">
@@ -144,7 +280,8 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess }: Props) {
         <div className="mt-6 flex flex-col gap-2">
           <button
             type="button"
-            disabled={submitting}
+            disabled={submitting || !priceReady}
+            aria-busy={quoteLoading || submitting}
             onClick={handleConfirm}
             className="inline-flex min-h-[52px] w-full items-center justify-center rounded-2xl bg-[#F05A3B] px-5 py-3.5 text-base font-extrabold text-white shadow-md transition hover:bg-[#D94527] disabled:opacity-60"
           >
@@ -152,7 +289,11 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess }: Props) {
               ? 'Preparing Pi Wallet...'
               : isFree
                 ? 'Activate Free Room (0.00 Pi)'
-                : 'Pay ' + price.total + ' Pi with Pi Wallet'}
+                : !priceReady || !quote
+                  ? quoteLoading
+                    ? 'Loading live Pi price'
+                    : 'Live Pi price unavailable'
+                  : 'Pay ' + formatPiAmount(quote.piTotal) + ' with Pi Wallet'}
           </button>
           <button
             type="button"
