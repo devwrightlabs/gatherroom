@@ -20,8 +20,8 @@ export function App() {
 
   useEffect(() => {
     initPiSdk();
-    apiJson<{ user: PiUser }>('/api/auth/me')
-      .then((res) => setUser(res.user))
+    apiJson<{ authenticated?: boolean; user: PiUser | null }>('/api/auth/me')
+      .then((res) => setUser(res.authenticated === false || !res.user ? null : res.user))
       .catch(() => setUser(null));
   }, []);
 

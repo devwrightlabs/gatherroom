@@ -7,3 +7,5 @@ qa-screenshots/
 .tmp-pages/
 .DS_Store
 *.log
+
+verification-screenshots/
