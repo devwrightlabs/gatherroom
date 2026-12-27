@@ -533,7 +533,139 @@ function generateRoomCode() {
   const bytes = new Uint8Array(4);
   crypto.getRandomValues(bytes);
   for (let i = 0; i < 4; i++) code += chars[bytes[i] % chars.length];
-  return memRooms.has(code) ? generateRoomCode() : code;
+  return code;
+}
+
+// ── Persistent room storage (Cloudflare D1) ──────────────────────────────────
+// Rooms live in the in-memory memRooms map only when no D1 binding is present.
+// When env.DB is bound AND migration 0002 (room_states) has been applied, every
+// room is stored as one JSON document with a version column:
+//   * reads load the document from D1, so any Worker instance sees the same rooms;
+//   * writes use optimistic concurrency: UPDATE ... WHERE version = <loaded version>.
+//     If another request wrote first, the whole request is re-run against fresh data
+//     (up to ROOM_WRITE_MAX_ATTEMPTS), so concurrent writes are never lost.
+//   * creating a room uses INSERT ... ON CONFLICT DO NOTHING, so two instances can
+//     never store two different rooms under the same code.
+// If D1 is bound but the table is missing, or D1 errors, the Worker falls back to
+// memRooms so deploying this code before the migration cannot break the site.
+const ROOM_WRITE_MAX_ATTEMPTS = 25;
+  'updated_at TEXT NOT NULL DEFAULT (datetime(\'now\')))';
+const d1SchemaReady = new WeakSet();
+const d1SchemaFailedAt = new WeakMap();
+const D1_SCHEMA_RECHECK_MS = 60 * 1000;
+
+class RoomWriteConflict extends Error {}
+
+async function getRoomDb(env) {
+  const db = env && env.DB;
+  if (!db || typeof db.prepare !== 'function') return null;
+  if (d1SchemaReady.has(db)) return db;
+  const failedAt = d1SchemaFailedAt.get(db);
+  if (failedAt && Date.now() - failedAt < D1_SCHEMA_RECHECK_MS) return null;
+  try {
+    await db.prepare('SELECT code FROM room_states LIMIT 1').first();
+    d1SchemaReady.add(db);
+    return db;
+  } catch {
+    d1SchemaFailedAt.set(db, Date.now());
+    return null;
+  }
+}
+
+function memoryRoomStore() {
+  return {
+    persistent: false,
+    async get(code) {
+      const room = memRooms.get(code);
+      return room ? { room, version: 0, original: null } : null;
+    },
+    async list() {
+      return Array.from(memRooms.values());
+    },
+    async has(code) {
+      return memRooms.has(code);
+    },
+    async insert(room) {
+      if (memRooms.has(room.code)) return false;
+      memRooms.set(room.code, room);
+      return true;
+    },
+    async commit(loaded, room) {
+      memRooms.set(room.code, room);
+      return true;
+    },
+  };
+}
+
+function parseRoomRow(row) {
+  if (!row) return null;
+  try {
+    const room = JSON.parse(row.state_json);
+    if (!room || typeof room.code !== 'string') return null;
+    return { room, version: Number(row.version) || 1, original: row.state_json };
+  } catch {
+    return null;
+  }
+}
+
+function d1RoomStore(db) {
+  async function seedDemo(code) {
+    const seed = createSeededRoom(code);
+    await db
+      .prepare('INSERT INTO room_states (code, host_uid, version, state_json) VALUES (?, ?, 1, ?) ON CONFLICT(code) DO NOTHING')
+      .bind(code, String(seed.hostUid || ''), JSON.stringify(seed))
+      .run();
+  }
+  return {
+    persistent: true,
+    async get(code) {
+      let row = await db.prepare('SELECT state_json, version FROM room_states WHERE code = ?').bind(code).first();
+      if (!row && isDemoRoomCode(code)) {
+        await seedDemo(code);
+        row = await db.prepare('SELECT state_json, version FROM room_states WHERE code = ?').bind(code).first();
+      }
+      return parseRoomRow(row);
+    },
+    async list() {
+      for (const code of DEMO_ROOM_CODES) {
+        const row = await db.prepare('SELECT code FROM room_states WHERE code = ?').bind(code).first();
+        if (!row) await seedDemo(code);
+      }
+      const res = await db.prepare('SELECT state_json, version FROM room_states').all();
+      return (res.results || []).map((r) => parseRoomRow(r)).filter(Boolean).map((x) => x.room);
+    },
+    async has(code) {
+      if (isDemoRoomCode(code)) return true;
+      const row = await db.prepare('SELECT code FROM room_states WHERE code = ?').bind(code).first();
+      return Boolean(row);
+    },
+    async insert(room) {
+      const res = await db
+        .prepare('INSERT INTO room_states (code, host_uid, version, state_json) VALUES (?, ?, 1, ?) ON CONFLICT(code) DO NOTHING')
+        .bind(room.code, String(room.hostUid || ''), JSON.stringify(room))
+        .run();
+      const changes = res && res.meta && typeof res.meta.changes === 'number' ? res.meta.changes : 1;
+      return changes > 0;
+    },
+    async commit(loaded, room) {
+      const next = JSON.stringify(room);
+      if (next === loaded.original) return true;
+      const res = await db
+        .prepare("UPDATE room_states SET state_json = ?, host_uid = ?, version = version + 1, updated_at = datetime('now') WHERE code = ? AND version = ?")
+        .bind(next, String(room.hostUid || ''), room.code, loaded.version)
+        .run();
+      const changes = res && res.meta && typeof res.meta.changes === 'number' ? res.meta.changes : 0;
+      return changes > 0;
+    },
+  };
+}
+
+async function generateUniqueRoomCode(store) {
+  for (let i = 0; i < 20; i++) {
+    const code = generateRoomCode();
+    if (!(await store.has(code))) return code;
+  }
+  throw new Error('Could not allocate a room code');
 }
 
 // ── Live Public PegPay Rate (Service Binding first, public URL fallback) ─────
@@ -724,6 +856,26 @@ async function readJsonBody(req) {
 
 export async function handleApi(req, url, env, fetchImpl = fetch) {
   const p = url.pathname;
+  const isRoomRoute = p === '/api/rooms' || p.startsWith('/api/rooms/');
+  const db = isRoomRoute ? await getRoomDb(env) : null;
+  if (!db) return handleApiWithStore(req, url, env, fetchImpl, memoryRoomStore());
+
+  const attempts = req.method === 'GET' || req.method === 'HEAD' ? 1 : ROOM_WRITE_MAX_ATTEMPTS;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      return await handleApiWithStore(req.clone(), url, env, fetchImpl, d1RoomStore(db));
+    } catch (err) {
+      if (!(err instanceof RoomWriteConflict)) throw err;
+    }
+  }
+  return json(
+    { error: 'ROOM_BUSY', message: 'This room is getting a lot of updates right now. Please try again.' },
+    409
+  );
+}
+
+async function handleApiWithStore(req, url, env, fetchImpl, rooms) {
+  const p = url.pathname;
   const m = req.method;
   const seg = p.split('/').filter(Boolean);
 
@@ -770,7 +922,7 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
   // ── Rooms ──
   if (p === '/api/rooms' && m === 'GET') {
     const session = await verifySessionToken(env, readCookieSession(req));
-    const visibleRooms = Array.from(memRooms.values()).filter(
+    const visibleRooms = (await rooms.list()).filter(
       (r) => isDemoRoomCode(r.code) || (session && r.hostUid === session.uid)
     );
     const list = visibleRooms.map((r) => ({
@@ -794,7 +946,7 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
     const body = await readJsonBody(req);
     const title = String(body?.title || '').trim().slice(0, 80);
     if (!title) return json({ error: 'Room title is required' }, 400);
-    const code = generateRoomCode();
+    let code = await generateUniqueRoomCode(rooms);
     const hostUsername = session.username;
     const hostPiHandle = ('@' + hostUsername.replace(/^@/, '')).slice(0, 40);
     const base = createSeededRoom(code);
@@ -816,15 +968,96 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
       retentionDays: 14,
       announcement: 'Welcome to ' + title + '! Scan the QR code to share photos and join live trivia.',
     };
-    memRooms.set(code, room);
+    for (let i = 0; !(await rooms.insert(room)); i++) {
+      if (i >= 10) return json({ error: 'Could not allocate a room code' }, 503);
+      code = await generateUniqueRoomCode(rooms);
+      room.code = code;
+      room.id = 'room_' + code.toLowerCase();
+    }
     return json({ room }, 201); // creator is the verified host, so cohostToken is included
   }
 
   if (seg[1] === 'rooms' && seg[2]) {
     const code = seg[2].toUpperCase();
-    const room = memRooms.get(code);
-    if (!room) return json({ error: 'Room not found' }, 404);
+    const loaded = await rooms.get(code);
+    if (!loaded) return json({ error: 'Room not found' }, 404);
+    const room = loaded.room;
+    const response = await handleRoomRequest(req, env, seg, m, code, room);
+    if (m !== 'GET' && m !== 'HEAD') {
+      const saved = await rooms.commit(loaded, room);
+      if (!saved) throw new RoomWriteConflict('room ' + code + ' changed during this request');
+    }
+    return response;
+  }
 
+  // ── Leagues ──
+  if (p === '/api/leagues' && m === 'GET') {
+    return json({ leagues: memLeagues });
+  }
+
+  // Batch live quotes for /pricing: one PegPay rate fetch shared by every tier so all cards
+  // (and the checkout modal) show the exact same Pi totals the server computes at checkout.
+  if (p === '/api/pegpay/quotes' && m === 'GET') {
+    const rateInfo = await fetchPegPayPiUsdRate(env, fetchImpl);
+    const quotedAt = new Date().toISOString();
+    return json({
+      quotes: PEGPAY_CATALOG.map((item) => ({ sku: item.sku, name: item.name, ...computePiQuote(item.usdCents, rateInfo) })),
+      rateSource: rateInfo.rateSource,
+      quotedAt,
+      attribution: 'Powered by PegPay',
+      custody: 'non-custodial',
+    });
+  }
+
+  if (p === '/api/pegpay/quote' && (m === 'GET' || m === 'POST')) {
+    const sku = m === 'GET' ? url.searchParams.get('sku') || 'event_pass' : (await readJsonBody(req))?.sku || 'event_pass';
+    const item = PEGPAY_CATALOG.find((x) => x.sku === sku);
+    if (!item) return json({ error: 'Unknown SKU' }, 404);
+    const quote = computePiQuote(item.usdCents, await fetchPegPayPiUsdRate(env, fetchImpl));
+    return json({
+      sku: item.sku,
+      name: item.name,
+      ...quote,
+      attribution: 'Powered by PegPay',
+      custody: 'non-custodial',
+    });
+  }
+
+  if (p === '/api/pegpay/checkout' && m === 'POST') {
+    const session = await verifySessionToken(env, readCookieSession(req));
+    if (!session) {
+      return json({ error: 'UNAUTHORIZED', message: 'Sign in with Pi to check out.' }, 401);
+    }
+    const piKey = env && typeof env.PI_API_KEY === 'string' ? env.PI_API_KEY.trim() : '';
+    const pegpayKey = env && typeof env.PEGPAY_API_KEY === 'string' ? env.PEGPAY_API_KEY.trim() : '';
+    if (!piKey || !pegpayKey) {
+      return json(
+        {
+          error: 'BILLING_RAIL_UNAVAILABLE',
+          message: 'Pi checkout is not available right now. Nothing was charged and your selection is safe.',
+        },
+        503
+      );
+    }
+    const body = await readJsonBody(req);
+    const item = PEGPAY_CATALOG.find((x) => x.sku === body?.sku);
+    if (!item) return json({ error: 'Unknown SKU' }, 404);
+    const quote = computePiQuote(item.usdCents, await fetchPegPayPiUsdRate(env, fetchImpl));
+    return json({
+      orderId: 'pp_' + crypto.randomUUID().slice(0, 10),
+      sku: item.sku,
+      name: item.name,
+      status: 'ready_for_pi_wallet',
+      ...quote,
+      attribution: 'Powered by PegPay',
+      custody: 'non-custodial',
+    });
+  }
+
+  return json({ error: 'API route not found' }, 404);
+}
+
+async function handleRoomRequest(req, env, seg, m, code, room) {
     if (seg.length === 3 && m === 'GET') {
       const access = await viewerRoomAccess(req, env, room, null);
       return json({ room: roomView(room, access) });
@@ -1059,73 +1292,10 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
       room.tipReceipts.unshift(receipt);
       return json({ receipt, tipReceipts: room.tipReceipts }, 201);
     }
-  }
-
-  if (p === '/api/leagues' && m === 'GET') {
-    return json({ leagues: memLeagues });
-  }
-
-  // Batch live quotes for /pricing: one PegPay rate fetch shared by every tier so all cards
-  // (and the checkout modal) show the exact same Pi totals the server computes at checkout.
-  if (p === '/api/pegpay/quotes' && m === 'GET') {
-    const rateInfo = await fetchPegPayPiUsdRate(env, fetchImpl);
-    const quotedAt = new Date().toISOString();
-    return json({
-      quotes: PEGPAY_CATALOG.map((item) => ({ sku: item.sku, name: item.name, ...computePiQuote(item.usdCents, rateInfo) })),
-      rateSource: rateInfo.rateSource,
-      quotedAt,
-      attribution: 'Powered by PegPay',
-      custody: 'non-custodial',
-    });
-  }
-
-  if (p === '/api/pegpay/quote' && (m === 'GET' || m === 'POST')) {
-    const sku = m === 'GET' ? url.searchParams.get('sku') || 'event_pass' : (await readJsonBody(req))?.sku || 'event_pass';
-    const item = PEGPAY_CATALOG.find((x) => x.sku === sku);
-    if (!item) return json({ error: 'Unknown SKU' }, 404);
-    const quote = computePiQuote(item.usdCents, await fetchPegPayPiUsdRate(env, fetchImpl));
-    return json({
-      sku: item.sku,
-      name: item.name,
-      ...quote,
-      attribution: 'Powered by PegPay',
-      custody: 'non-custodial',
-    });
-  }
-
-  if (p === '/api/pegpay/checkout' && m === 'POST') {
-    const session = await verifySessionToken(env, readCookieSession(req));
-    if (!session) {
-      return json({ error: 'UNAUTHORIZED', message: 'Sign in with Pi to check out.' }, 401);
-    }
-    const piKey = env && typeof env.PI_API_KEY === 'string' ? env.PI_API_KEY.trim() : '';
-    const pegpayKey = env && typeof env.PEGPAY_API_KEY === 'string' ? env.PEGPAY_API_KEY.trim() : '';
-    if (!piKey || !pegpayKey) {
-      return json(
-        {
-          error: 'BILLING_RAIL_UNAVAILABLE',
-          message: 'Pi checkout is not available right now. Nothing was charged and your selection is safe.',
-        },
-        503
-      );
-    }
-    const body = await readJsonBody(req);
-    const item = PEGPAY_CATALOG.find((x) => x.sku === body?.sku);
-    if (!item) return json({ error: 'Unknown SKU' }, 404);
-    const quote = computePiQuote(item.usdCents, await fetchPegPayPiUsdRate(env, fetchImpl));
-    return json({
-      orderId: 'pp_' + crypto.randomUUID().slice(0, 10),
-      sku: item.sku,
-      name: item.name,
-      status: 'ready_for_pi_wallet',
-      ...quote,
-      attribution: 'Powered by PegPay',
-      custody: 'non-custodial',
-    });
-  }
 
   return json({ error: 'API route not found' }, 404);
 }
+
 
 async function serveStaticFile(req, env, pathname, contentType) {
   const url = new URL(req.url);
