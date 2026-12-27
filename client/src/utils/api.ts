@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { isDemoRoomCode, readDemoHostView } from './roomRole';
 
 export interface GuestItem {
   sessionId?: string;
@@ -186,11 +187,23 @@ function cohostHeaderFor(path: string): Record<string, string> {
   return token ? { 'x-cohost-token': token } : {};
 }
 
+function demoHostHeaderFor(path: string): Record<string, string> {
+  const m = path.match(/\/api\/rooms\/([A-Za-z0-9_-]+)/);
+  if (!m) return {};
+  const code = m[1];
+  return isDemoRoomCode(code) && readDemoHostView(code) ? { 'x-demo-host': '1' } : {};
+}
+
 export async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     credentials: 'include',
     ...init,
-    headers: { 'content-type': 'application/json', ...cohostHeaderFor(path), ...(init?.headers || {}) },
+    headers: {
+      'content-type': 'application/json',
+      ...cohostHeaderFor(path),
+      ...demoHostHeaderFor(path),
+      ...(init?.headers || {}),
+    },
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {

@@ -562,3 +562,107 @@ test('POST /api/rooms/:code/trivia/deck requires host or co-host on real rooms a
   });
   assert.equal(demoRes.status, 201);
 });
+
+test('GET /api/rooms lists only demo rooms for anonymous callers and scopes real rooms to their signed-in host', async () => {
+  const hostACookie = await issueSessionToken(TEST_ENV, { uid: 'pi_list_host_a', username: 'list_host_a' });
+  const hostBCookie = await issueSessionToken(TEST_ENV, { uid: 'pi_list_host_b', username: 'list_host_b' });
+
+  const roomA = (
+    await (await call('/api/rooms', { method: 'POST', cookie: hostACookie, body: { title: 'Private Wedding A' } })).json()
+  ).room;
+  const roomB = (
+    await (await call('/api/rooms', { method: 'POST', cookie: hostBCookie, body: { title: 'Private Birthday B' } })).json()
+  ).room;
+
+  // Anonymous caller must only see demo rooms — never real rooms
+  const anonRes = await call('/api/rooms');
+  assert.equal(anonRes.status, 200);
+  const anonBody = await anonRes.json();
+  const anonCodes = anonBody.rooms.map((r) => r.code);
+  assert.ok(anonCodes.includes('DEMO'));
+  assert.ok(anonCodes.includes('DEMO26'));
+  assert.equal(anonCodes.every((c) => c === 'DEMO' || c === 'DEMO26'), true);
+  assert.equal(anonCodes.includes(roomA.code), false);
+  assert.equal(anonCodes.includes(roomB.code), false);
+
+  // Host A sees demo rooms + their own room, not Host B's room
+  const hostARes = await call('/api/rooms', { cookie: hostACookie });
+  assert.equal(hostARes.status, 200);
+  const hostACodes = (await hostARes.json()).rooms.map((r) => r.code);
+  assert.ok(hostACodes.includes('DEMO'));
+  assert.ok(hostACodes.includes('DEMO26'));
+  assert.ok(hostACodes.includes(roomA.code));
+  assert.equal(hostACodes.includes(roomB.code), false);
+
+  // Host B sees demo rooms + their own room, not Host A's room
+  const hostBRes = await call('/api/rooms', { cookie: hostBCookie });
+  assert.equal(hostBRes.status, 200);
+  const hostBCodes = (await hostBRes.json()).rooms.map((r) => r.code);
+  assert.ok(hostBCodes.includes(roomB.code));
+  assert.equal(hostBCodes.includes(roomA.code), false);
+});
+
+test('demo rooms give guests the filtered view, block private photo/selfie uploads, and keep Sample Snap + demo host view working', async () => {
+  // Block custom/private photo dataUrl upload in DEMO26
+  const privatePhotoRes = await call('/api/rooms/DEMO26/photos', {
+    method: 'POST',
+    body: {
+      guestName: 'Visitor',
+      caption: 'My private photo',
+      dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    },
+  });
+  assert.equal(privatePhotoRes.status, 400);
+  const privatePhotoBody = await privatePhotoRes.json();
+  assert.equal(privatePhotoBody.error, 'DEMO_PRIVATE_UPLOAD_DISABLED');
+
+  // Block custom/private selfieDataUrl in DEMO26 guestbook
+  const privateSelfieRes = await call('/api/rooms/DEMO26/guestbook', {
+    method: 'POST',
+    body: {
+      guestName: 'Visitor',
+      message: 'Congrats!',
+      selfieDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    },
+  });
+  assert.equal(privateSelfieRes.status, 400);
+  assert.equal((await privateSelfieRes.json()).error, 'DEMO_PRIVATE_UPLOAD_DISABLED');
+
+  // Sample Snap (no dataUrl) still works and creates a pending sample card
+  const snapRes = await call('/api/rooms/DEMO26/photos', {
+    method: 'POST',
+    body: { guestName: 'Demo Visitor', caption: 'Sample Snap Test' },
+  });
+  assert.equal(snapRes.status, 201);
+  const snapBody = await snapRes.json();
+  assert.equal(snapBody.photo.status, 'pending');
+  assert.equal('cohostToken' in snapBody.room, false);
+  // Default guest response filters out pending photos and strips sessionId
+  assert.equal(snapBody.room.photos.some((p) => p.id === snapBody.photo.id), false);
+  assert.equal(snapBody.room.photos.every((p) => p.status === 'approved'), true);
+  assert.equal(snapBody.room.guests.every((g) => !('sessionId' in g)), true);
+  assert.equal(snapBody.room.triviaScores.every((s) => !('sessionId' in s)), true);
+
+  // Anonymous GET /api/rooms/DEMO26 returns filtered guest view
+  const guestGetRes = await call('/api/rooms/DEMO26');
+  assert.equal(guestGetRes.status, 200);
+  const guestGetRoom = (await guestGetRes.json()).room;
+  assert.equal('cohostToken' in guestGetRoom, false);
+  assert.equal(guestGetRoom.photos.every((p) => p.status === 'approved'), true);
+  assert.equal(guestGetRoom.photos.some((p) => p.id === snapBody.photo.id), false);
+  assert.equal(guestGetRoom.guests.every((g) => !('sessionId' in g)), true);
+
+  // Opt-in demo host view (x-demo-host: 1) sees the pending sample snap for moderation, still without cohostToken
+  const demoHostGetRes = await handleApi(
+    new Request('https://gatherroom.pages.dev/api/rooms/DEMO26', {
+      method: 'GET',
+      headers: { 'x-demo-host': '1' },
+    }),
+    new URL('https://gatherroom.pages.dev/api/rooms/DEMO26'),
+    TEST_ENV
+  );
+  assert.equal(demoHostGetRes.status, 200);
+  const demoHostRoom = (await demoHostGetRes.json()).room;
+  assert.equal('cohostToken' in demoHostRoom, false);
+  assert.ok(demoHostRoom.photos.some((p) => p.id === snapBody.photo.id && p.status === 'pending'));
+});
