@@ -30,6 +30,8 @@ import {
   type RoomData,
 } from '../utils/api';
 import { buildQrTableTentPdf } from '../utils/pdfTableTent';
+import { RunOfShowCueClock } from '../components/RunOfShowCueClock';
+import { GuestInfoCardEditor, GuestInfoCardView, useGuestCardFromHash } from '../components/GuestInfoCard';
 import { compressPhotoFile } from '../utils/imageCompress';
 import { generateSafeAutoName, sanitizeGuestText } from '../utils/triviaTools';
 import { EmptyStateCard, ErrorStateCard, LoadingSkeletonGrid } from '../components/StateViews';
@@ -92,6 +94,7 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
   const [guestName, setGuestName] = useState(() => generateSafeAutoName(1));
   const [uploading, setUploading] = useState(false);
   const [announcementInput, setAnnouncementInput] = useState('');
+  const guestCard = useGuestCardFromHash();
 
   const joinUrl =
     (typeof window !== 'undefined' ? window.location.origin : 'https://gatherroom.pages.dev') +
@@ -410,6 +413,8 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
 
       {!loading && !error && room && (
         <>
+          {guestCard && <GuestInfoCardView card={guestCard} />}
+
           {/* Room Header + Quick Navigation */}
           <section className="rounded-3xl bg-[#14162B] p-6 text-white shadow-lg">
             <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
@@ -785,6 +790,15 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
               )}
             </div>
           </section>
+
+          <RunOfShowCueClock
+            roomCode={room.code}
+            schedule={room.schedule}
+            canPin={Boolean(user)}
+            onPin={(text) => void sendCommand({ announcement: text }, 'Pinned Now & Next to the room banner!')}
+            onToast={onToast}
+          />
+          <GuestInfoCardEditor roomCode={room.code} onToast={onToast} />
 
           {/* Schedule (.ics) + Zero-Custody Host Gift / Tip Jar */}
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
