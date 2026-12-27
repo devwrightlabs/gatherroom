@@ -546,30 +546,124 @@ function generateRoomCode() {
 //     (up to ROOM_WRITE_MAX_ATTEMPTS), so concurrent writes are never lost.
 //   * creating a room uses INSERT ... ON CONFLICT DO NOTHING, so two instances can
 //     never store two different rooms under the same code.
-// If D1 is bound but the table is missing, or D1 errors, the Worker falls back to
-// memRooms so deploying this code before the migration cannot break the site.
+// If D1 is bound but the table is missing, or D1 errors, room requests return
+// 503 ROOM_STORAGE_UNAVAILABLE. They never fall back to memRooms: a fallback let a
+// new Worker instance serve 404 for existing rooms and lose rooms and photos that
+// were written to memory during the failure window. Memory is used only when no
+// D1 binding is present (current production).
 const ROOM_WRITE_MAX_ATTEMPTS = 25;
-  'updated_at TEXT NOT NULL DEFAULT (datetime(\'now\')))';
 const d1SchemaReady = new WeakSet();
-const d1SchemaFailedAt = new WeakMap();
-const D1_SCHEMA_RECHECK_MS = 60 * 1000;
 
 class RoomWriteConflict extends Error {}
 
+class RoomStorageUnavailable extends Error {}
+
+function isD1Bound(env) {
+  return Boolean(env && env.DB);
+}
+
 async function getRoomDb(env) {
-  const db = env && env.DB;
-  if (!db || typeof db.prepare !== 'function') return null;
+  const db = env.DB;
+  if (typeof db.prepare !== 'function') throw new RoomStorageUnavailable('D1 binding is not usable');
   if (d1SchemaReady.has(db)) return db;
-  const failedAt = d1SchemaFailedAt.get(db);
-  if (failedAt && Date.now() - failedAt < D1_SCHEMA_RECHECK_MS) return null;
   try {
     await db.prepare('SELECT code FROM room_states LIMIT 1').first();
-    d1SchemaReady.add(db);
-    return db;
+  } catch (err) {
+    throw new RoomStorageUnavailable('D1 schema check failed: ' + (err && err.message ? err.message : 'unknown error'));
+  }
+  d1SchemaReady.add(db);
+  return db;
+}
+
+function roomStorageUnavailable() {
+  return json(
+    {
+      error: 'ROOM_STORAGE_UNAVAILABLE',
+      message: 'Room storage is temporarily unavailable. Nothing was changed. Please try again in a moment.',
+    },
+    503,
+    { 'retry-after': '5' }
+  );
+}
+
+// ── Photo size limits ───────────────────────────────────────────────────────
+// Photos and selfies are stored inline in the room document (unless the optional
+// R2 bucket MEDIA is bound). D1 allows at most 2,000,000 bytes per row, so a single
+// upload is capped well below that and the whole room document is capped under it.
+// Oversized uploads and full rooms are rejected with 413 before anything is saved.
+const MAX_PHOTO_DATA_URL_BYTES = 1024 * 1024; // 1 MiB of data URL text (~750 KiB image)
+const ROOM_STATE_MAX_BYTES = 1800000; // stay under D1's 2,000,000-byte row limit
+
+function utf8Bytes(text) {
+  return new TextEncoder().encode(String(text)).length;
+}
+
+function photoTooLarge() {
+  return json(
+    {
+      error: 'PHOTO_TOO_LARGE',
+      message: 'This photo is too large. Please choose a smaller photo (up to about 750 KB after compression).',
+    },
+    413
+  );
+}
+
+function roomStorageFull(message) {
+  return json({ error: 'ROOM_STORAGE_FULL', message }, 413);
+}
+
+function roomWouldExceedStorage(room) {
+  return utf8Bytes(JSON.stringify(room)) > ROOM_STATE_MAX_BYTES;
+}
+
+// ── Optional R2 photo storage ───────────────────────────────────────────────
+// R2 is not enabled on the Cloudflare account and MEDIA is not bound, so this path
+// is inactive in production. If MEDIA is ever bound, uploaded photo and selfie
+// images are written to R2 and the room document keeps only a same-origin media
+// URL, which keeps room documents small. Reads go through
+// GET /api/rooms/:code/media/:kind/:id, which applies the same visibility rules as
+// the room view. If an R2 write fails, the request returns 503 and nothing is saved.
+function mediaBucket(env) {
+  const bucket = env && env.MEDIA;
+  return bucket && typeof bucket.put === 'function' && typeof bucket.get === 'function' ? bucket : null;
+}
+
+function mediaUrl(code, kind, id) {
+  return '/api/rooms/' + encodeURIComponent(code) + '/media/' + kind + '/' + encodeURIComponent(id);
+}
+
+function mediaKey(code, kind, id) {
+  return 'rooms/' + String(code).toUpperCase() + '/' + kind + '/' + id;
+}
+
+function decodeImageDataUrl(dataUrl) {
+  const m = /^data:(image\/[a-zA-Z0-9.+-]+)((?:;[a-zA-Z0-9-]+=[^;,]*)*)(;base64)?,([\s\S]*)$/.exec(dataUrl);
+  if (!m) return null;
+  try {
+    if (m[3]) {
+      const bin = atob(m[4].replace(/\s/g, ''));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return { contentType: m[1], bytes };
+    }
+    return { contentType: m[1] + (m[2] || ''), bytes: new TextEncoder().encode(decodeURIComponent(m[4])) };
   } catch {
-    d1SchemaFailedAt.set(db, Date.now());
     return null;
   }
+}
+
+/** Returns the value to store in the room document: the data URL itself, or an R2 media URL. */
+async function storeRoomImage(env, code, kind, id, dataUrl) {
+  const bucket = mediaBucket(env);
+  if (!bucket || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) return dataUrl;
+  const decoded = decodeImageDataUrl(dataUrl);
+  if (!decoded) return dataUrl;
+  try {
+    await bucket.put(mediaKey(code, kind, id), decoded.bytes, { httpMetadata: { contentType: decoded.contentType } });
+  } catch (err) {
+    throw new RoomStorageUnavailable('R2 write failed: ' + (err && err.message ? err.message : 'unknown error'));
+  }
+  return mediaUrl(code, kind, id);
 }
 
 function memoryRoomStore() {
@@ -857,15 +951,33 @@ async function readJsonBody(req) {
 export async function handleApi(req, url, env, fetchImpl = fetch) {
   const p = url.pathname;
   const isRoomRoute = p === '/api/rooms' || p.startsWith('/api/rooms/');
-  const db = isRoomRoute ? await getRoomDb(env) : null;
-  if (!db) return handleApiWithStore(req, url, env, fetchImpl, memoryRoomStore());
+  if (!isRoomRoute || !isD1Bound(env)) {
+    try {
+      return await handleApiWithStore(req, url, env, fetchImpl, memoryRoomStore());
+    } catch (err) {
+      if (err instanceof RoomStorageUnavailable) return roomStorageUnavailable();
+      throw err;
+    }
+  }
+  let db;
+  try {
+    db = await getRoomDb(env);
+  } catch (err) {
+    if (err instanceof RoomStorageUnavailable) return roomStorageUnavailable();
+    throw err;
+  }
 
   const attempts = req.method === 'GET' || req.method === 'HEAD' ? 1 : ROOM_WRITE_MAX_ATTEMPTS;
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
       return await handleApiWithStore(req.clone(), url, env, fetchImpl, d1RoomStore(db));
     } catch (err) {
-      if (!(err instanceof RoomWriteConflict)) throw err;
+      if (err instanceof RoomWriteConflict) continue;
+      if (err instanceof RoomStorageUnavailable) return roomStorageUnavailable();
+      // Any other failure while D1 is the room store (read/write error, bad row) is a
+      // storage failure: answer 503 instead of falling back to memory or throwing.
+      console.error('GatherRoom D1 room request failed:', err && err.message ? err.message : err);
+      return roomStorageUnavailable();
     }
   }
   return json(
@@ -1058,6 +1170,39 @@ async function handleApiWithStore(req, url, env, fetchImpl, rooms) {
 }
 
 async function handleRoomRequest(req, env, seg, m, code, room) {
+    if (seg[3] === 'media' && seg[4] && seg[5] && seg.length === 6 && (m === 'GET' || m === 'HEAD')) {
+      const bucket = mediaBucket(env);
+      if (!bucket) return json({ error: 'Media not found' }, 404);
+      const kind = seg[4];
+      const id = decodeURIComponent(seg[5]);
+      const access = await viewerRoomAccess(req, env, room, null);
+      let stored = '';
+      if (kind === 'photos') {
+        const ph = (room.photos || []).find((x) => x.id === id);
+        if (!ph || (ph.status !== 'approved' && !access.includeHostData)) return json({ error: 'Media not found' }, 404);
+        stored = ph.dataUrl;
+      } else if (kind === 'selfies') {
+        const entry = (room.guestbook || []).find((x) => x.id === id);
+        if (!entry) return json({ error: 'Media not found' }, 404);
+        stored = entry.selfieDataUrl;
+      }
+      if (stored !== mediaUrl(room.code, kind, id)) return json({ error: 'Media not found' }, 404);
+      let obj;
+      try {
+        obj = await bucket.get(mediaKey(room.code, kind, id));
+      } catch (err) {
+        throw new RoomStorageUnavailable('R2 read failed');
+      }
+      if (!obj) return json({ error: 'Media not found' }, 404);
+      const headers = new Headers({
+        'content-type': (obj.httpMetadata && obj.httpMetadata.contentType) || 'application/octet-stream',
+        'cache-control': 'private, no-store',
+        'x-content-type-options': 'nosniff',
+        vary: 'Cookie, x-cohost-token',
+      });
+      return new Response(m === 'HEAD' ? null : obj.body, { status: 200, headers });
+    }
+
     if (seg.length === 3 && m === 'GET') {
       const access = await viewerRoomAccess(req, env, room, null);
       return json({ room: roomView(room, access) });
@@ -1093,11 +1238,19 @@ async function handleRoomRequest(req, env, seg, m, code, room) {
         );
       }
       const guestName = String(body?.guestName || 'Guest').trim().slice(0, 40);
+      if (typeof body?.dataUrl === 'string' && utf8Bytes(body.dataUrl) > MAX_PHOTO_DATA_URL_BYTES) {
+        return photoTooLarge();
+      }
+      const photoLimit = Number(room.photoLimit) > 0 ? Number(room.photoLimit) : 0;
+      if (photoLimit && Array.isArray(room.photos) && room.photos.length >= photoLimit) {
+        return roomStorageFull('This room has reached its photo limit (' + photoLimit + ' photos).');
+      }
       if (!checkPhotoRateLimit(code, guestName)) {
         return json({ error: 'Upload rate limit reached (25 photos per guest per hour)' }, 429);
       }
+      const photoId = 'ph_' + crypto.randomUUID().slice(0, 8);
       const photo = {
-        id: 'ph_' + crypto.randomUUID().slice(0, 8),
+        id: photoId,
         guestName,
         caption: String(body?.caption || '').trim().slice(0, 140),
         tableTag: String(body?.tableTag || '').trim().slice(0, 24),
@@ -1110,7 +1263,12 @@ async function handleRoomRequest(req, env, seg, m, code, room) {
             : makeSvgPhoto(String(body?.caption || 'Live Moment').slice(0, 28), 'By ' + guestName, '#F05A3B', '#14162B', '📷'),
         createdAt: new Date().toISOString(),
       };
+      photo.dataUrl = await storeRoomImage(env, room.code, 'photos', photoId, photo.dataUrl);
       room.photos.unshift(photo);
+      if (roomWouldExceedStorage(room)) {
+        room.photos.shift();
+        return roomStorageFull('This room is out of photo storage space.');
+      }
       return json({ photo, room: roomView(room, await viewerRoomAccess(req, env, room, body)) }, 201);
     }
 
@@ -1263,8 +1421,12 @@ async function handleRoomRequest(req, env, seg, m, code, room) {
       }
       const message = String(body?.message || '').trim().slice(0, 400);
       if (!message) return json({ error: 'Message is required' }, 400);
+      if (typeof body?.selfieDataUrl === 'string' && utf8Bytes(body.selfieDataUrl) > MAX_PHOTO_DATA_URL_BYTES) {
+        return photoTooLarge();
+      }
+      const entryId = 'gb_' + crypto.randomUUID().slice(0, 8);
       const entry = {
-        id: 'gb_' + crypto.randomUUID().slice(0, 8),
+        id: entryId,
         guestName: String(body?.guestName || 'Guest').trim().slice(0, 40),
         message,
         selfieDataUrl: typeof body?.selfieDataUrl === 'string' && body.selfieDataUrl.startsWith('data:image/') ? body.selfieDataUrl : '',
@@ -1272,7 +1434,12 @@ async function handleRoomRequest(req, env, seg, m, code, room) {
         status: 'approved',
         createdAt: new Date().toISOString(),
       };
+      if (entry.selfieDataUrl) entry.selfieDataUrl = await storeRoomImage(env, room.code, 'selfies', entryId, entry.selfieDataUrl);
       room.guestbook.unshift(entry);
+      if (roomWouldExceedStorage(room)) {
+        room.guestbook.shift();
+        return roomStorageFull('This room is out of storage space.');
+      }
       return json({ entry, guestbook: room.guestbook }, 201);
     }
 
