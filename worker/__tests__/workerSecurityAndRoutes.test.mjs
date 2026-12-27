@@ -217,7 +217,7 @@ test('(a) DEMO and DEMO26 sandbox preview rooms stay open for moderation and com
     assert.equal((await call('/api/rooms/' + code + '/photos/ph_4/moderate', { method: 'POST', body: { status: 'approved' } })).status, 200);
     assert.equal((await call('/api/rooms/' + code + '/raffle', { method: 'POST', body: {} })).status, 201);
     const demo = (await (await call('/api/rooms/' + code)).json()).room;
-    assert.ok(demo.cohostToken, 'demo rooms expose cohostToken for preview');
+    assert.equal(demo.cohostToken, undefined, 'demo rooms never expose cohostToken to viewers');
   }
 });
 
@@ -362,4 +362,23 @@ test('signed-in GET /api/auth/me returns 200 with the session user, and protecte
     env
   );
   assert.equal(create.status, 401);
+});
+
+test('demo rooms strip cohostToken from GET, upload, command, and moderation responses; real room tokens stay private', async () => {
+  for (const code of ['DEMO', 'DEMO26']) {
+    const guess = 'cohost_' + code.toLowerCase() + '_94a2';
+    const get = await (await call('/api/rooms/' + code)).json();
+    assert.equal(get.room.cohostToken, undefined);
+    const withGuess = await (await call('/api/rooms/' + code, { cohost: guess })).json();
+    assert.equal(withGuess.room.cohostToken, undefined, 'supplying the old demo token does not reveal it');
+    const up = await (await call('/api/rooms/' + code + '/photos', { method: 'POST', body: { guestName: 'Guest', caption: 'hi' } })).json();
+    assert.equal(up.room.cohostToken, undefined);
+    const cmd = await (await call('/api/rooms/' + code + '/command', { method: 'POST', body: { activeMode: 'photos' } })).json();
+    assert.equal(cmd.room.cohostToken, undefined);
+    const mod = await (await call('/api/rooms/' + code + '/photos/ph_1/moderate', { method: 'POST', body: { status: 'approved' } })).json();
+    assert.equal(mod.room.cohostToken, undefined);
+    for (const payload of [get, withGuess, up, cmd, mod]) {
+      assert.equal(JSON.stringify(payload).includes(guess), false, 'seeded demo token string must not appear');
+    }
+  }
 });
