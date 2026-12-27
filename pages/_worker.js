@@ -83,7 +83,8 @@ export function withPageHeaders(res, extra = {}) {
 function json(data, status = 200, extra = {}) {
   const headers = new Headers({
     'content-type': 'application/json; charset=utf-8',
-    'cache-control': 'no-store',
+    'cache-control': 'private, no-store',
+    'vary': 'Cookie, x-cohost-token',
     'x-content-type-options': 'nosniff',
     ...extra,
   });
@@ -602,19 +603,44 @@ async function authorizeHostAction(req, env, room, body) {
   };
 }
 
-async function viewerMaySeeCohostToken(req, env, room, body) {
-  // Demo rooms never hand out a cohostToken. Demo visitors get the guest view;
-  // the demo host view is a client-side switch and needs no token, because demo
-  // host actions stay open for the sandbox preview.
-  if (isDemoRoomCode(room.code)) return false;
+async function viewerRoomAccess(req, env, room, body) {
+  // Demo rooms never hand out a cohostToken, while keeping sandbox host controls open.
+  // Real rooms grant host data and cohostToken only to the verified host or a valid co-host.
   const auth = await authorizeHostAction(req, env, room, body);
-  return auth.ok;
+  return {
+    includeHostData: auth.ok,
+    includeCohost: !isDemoRoomCode(room.code) && auth.ok,
+  };
 }
 
-function roomView(room, includeCohost) {
-  if (includeCohost) return room;
-  const { cohostToken, ...rest } = room;
-  return rest;
+function sanitizeGuestForPublic(guest) {
+  const { sessionId: _sessionId, ...publicGuest } = guest;
+  return publicGuest;
+}
+
+function sanitizeTriviaScoreForPublic(entry) {
+  const { sessionId: _sessionId, ...publicScore } = entry;
+  return publicScore;
+}
+
+function roomView(room, access) {
+  const includeHostData = typeof access === 'boolean' ? access : Boolean(access?.includeHostData);
+  const includeCohost =
+    typeof access === 'boolean'
+      ? access && !isDemoRoomCode(room.code)
+      : Boolean(access?.includeCohost) && !isDemoRoomCode(room.code);
+  if (includeHostData) {
+    if (includeCohost) return room;
+    const { cohostToken: _cohostToken, ...rest } = room;
+    return rest;
+  }
+  const { cohostToken: _cohostToken, ...rest } = room;
+  return {
+    ...rest,
+    photos: Array.isArray(room.photos) ? room.photos.filter((ph) => ph.status === 'approved') : [],
+    guests: Array.isArray(room.guests) ? room.guests.map(sanitizeGuestForPublic) : [],
+    triviaScores: Array.isArray(room.triviaScores) ? room.triviaScores.map(sanitizeTriviaScoreForPublic) : [],
+  };
 }
 
 async function readJsonBody(req) {
@@ -725,8 +751,8 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
     if (!room) return json({ error: 'Room not found' }, 404);
 
     if (seg.length === 3 && m === 'GET') {
-      const includeCohost = await viewerMaySeeCohostToken(req, env, room, null);
-      return json({ room: roomView(room, includeCohost) });
+      const access = await viewerRoomAccess(req, env, room, null);
+      return json({ room: roomView(room, access) });
     }
 
     if (seg[3] === 'command' && m === 'POST') {
@@ -742,7 +768,7 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
         const g = room.guests.find((x) => x.sessionId === body.kickSessionId);
         if (g) g.isKicked = true;
       }
-      return json({ room: roomView(room, await viewerMaySeeCohostToken(req, env, room, body)) });
+      return json({ room: roomView(room, await viewerRoomAccess(req, env, room, body)) });
     }
 
     if (seg[3] === 'photos' && seg.length === 4 && m === 'POST') {
@@ -767,7 +793,7 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
         createdAt: new Date().toISOString(),
       };
       room.photos.unshift(photo);
-      return json({ photo, room: roomView(room, await viewerMaySeeCohostToken(req, env, room, null)) }, 201);
+      return json({ photo, room: roomView(room, await viewerRoomAccess(req, env, room, body)) }, 201);
     }
 
     if (seg[3] === 'photos' && seg[4] && seg[5] === 'moderate' && m === 'POST') {
@@ -779,14 +805,18 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
       if (body.status === 'approved' || body.status === 'hidden' || body.status === 'pending') {
         ph.status = body.status;
       }
-      return json({ photo: ph, room: roomView(room, await viewerMaySeeCohostToken(req, env, room, body)) });
+      return json({ photo: ph, room: roomView(room, await viewerRoomAccess(req, env, room, body)) });
     }
 
     if (seg[3] === 'photos' && seg[4] && seg[5] === 'heart' && m === 'POST') {
       const ph = room.photos.find((x) => x.id === seg[4]);
       if (!ph) return json({ error: 'Photo not found' }, 404);
+      const access = await viewerRoomAccess(req, env, room, null);
+      if (!access.includeHostData && ph.status !== 'approved') {
+        return json({ error: 'Photo not found' }, 404);
+      }
       ph.hearts += 1;
-      return json({ photo: ph });
+      return json({ photo: { id: ph.id, hearts: ph.hearts, status: ph.status } });
     }
 
     if (seg[3] === 'reactions' && m === 'POST') {
@@ -805,6 +835,8 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
 
     if (seg[3] === 'trivia' && seg[4] === 'deck' && m === 'POST') {
       const body = await readJsonBody(req);
+      const auth = await authorizeHostAction(req, env, room, body);
+      if (!auth.ok) return auth.response;
       if (!body?.title || !Array.isArray(body?.questions) || body.questions.length === 0) {
         return json({ error: 'Deck title and at least one question are required' }, 400);
       }
@@ -832,7 +864,11 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
       entry.score += delta;
       entry.streak = delta > 0 ? entry.streak + 1 : 0;
       room.triviaScores.sort((a, b) => b.score - a.score);
-      return json({ triviaScores: room.triviaScores });
+      const access = await viewerRoomAccess(req, env, room, body);
+      const triviaScores = access.includeHostData
+        ? room.triviaScores
+        : room.triviaScores.map(sanitizeTriviaScoreForPublic);
+      return json({ triviaScores });
     }
 
     if (seg[3] === 'polls' && m === 'POST') {
