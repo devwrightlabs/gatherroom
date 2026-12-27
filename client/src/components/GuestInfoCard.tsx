@@ -9,7 +9,7 @@ import {
   type GuestInfoCard,
 } from '../utils/cueClock';
 
-export function GuestInfoCardView({ card }: { card: GuestInfoCard }) {
+export function GuestInfoCardView({ card, unverified = false }: { card: GuestInfoCard; unverified?: boolean }) {
   return (
     <section
       className="rounded-3xl border border-[#F05A3B]/25 bg-[#FFF5F2] p-5"
@@ -20,8 +20,18 @@ export function GuestInfoCardView({ card }: { card: GuestInfoCard }) {
       <h2 id="guest-info-heading" className="mt-1 text-lg font-extrabold text-[#14162B]">
         Arrival &amp; Venue Card
       </h2>
+      {unverified && (
+        <p
+          className="mt-2 inline-flex rounded-full bg-[#FEF3C7] px-3 py-1 text-xs font-bold text-[#92400E]"
+          data-testid="guest-card-unverified"
+        >
+          Unverified · shared by link, not checked by GatherRoom
+        </p>
+      )}
       <p className="mt-1 text-xs text-[#525870]">
-        The details guests usually text the host about: when to arrive, where to park, and what to wear.
+        {unverified
+          ? 'These details came from a shared link. Anyone can make such a link, so confirm anything important with your host.'
+          : 'The details guests usually text the host about: when to arrive, where to park, and what to wear.'}
       </p>
       <dl className="mt-3 space-y-2">
         {GUEST_CARD_LABELS.filter((row) => card[row.key]).map((row) => (
