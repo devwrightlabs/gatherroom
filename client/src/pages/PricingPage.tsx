@@ -7,6 +7,7 @@ import {
   useLivePegPayQuotes,
 } from '../utils/liveQuote';
 import { PegPayCheckoutModal } from '../components/PegPayCheckoutModal';
+import { PiShareBanner } from '../components/PiShareBanner';
 import { usePageMeta } from '../utils/api';
 
 interface Props {
@@ -198,6 +199,8 @@ export function PricingPage({ onToast }: Props) {
           direct peer-to-peer host Pi Wallet QR codes — GatherRoom never custodies guest tips.
         </p>
       </section>
+
+      <PiShareBanner onToast={onToast} />
 
       <PegPayCheckoutModal
         tier={selectedTier}

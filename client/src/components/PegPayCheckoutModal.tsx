@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertCircle, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react';
+import { AlertCircle, Clock, RefreshCw, ShieldCheck, Sparkles, TimerOff } from 'lucide-react';
 import { type PegPayTier } from '../utils/pegpay';
 import {
   fallbackQuoteBook,
@@ -9,6 +9,14 @@ import {
   type LiveQuote,
   type QuoteBook,
 } from '../utils/liveQuote';
+import {
+  canPayWithQuote,
+  formatCountdown,
+  isQuoteExpired,
+  QUOTE_EXPIRED_MESSAGE,
+  quoteSecondsRemaining,
+  resetQuoteLock,
+} from '../utils/quoteCountdown';
 import { ApiError, apiJson } from '../utils/api';
 import { signInWithPi } from '../utils/piSdk';
 
@@ -42,6 +50,9 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
   const [quote, setQuote] = useState<LiveQuote | null>(null);
   const [quoteBook, setQuoteBook] = useState<QuoteBook | null>(null);
   const [quoteAttempt, setQuoteAttempt] = useState(0);
+  // 90s quote freshness lock: timestamp of the last successful live quote load.
+  const [quoteLockedAt, setQuoteLockedAt] = useState<number | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const sku = tier?.sku ?? null;
   const isFree = Boolean(tier && tier.usdCents <= 0);
@@ -51,6 +62,10 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
     let cancelled = false;
     setErr(null);
     setNeedsSignIn(false);
+    if (!tier) {
+      setQuoteLockedAt(null);
+      return;
+    }
     if (isFree) {
       const free: LiveQuote = { sku, piSubtotal: '0.00', piNetworkFee: '0.00', piTotal: '0.00', rateSource: 'pegpay' };
       setQuote(free);
@@ -73,6 +88,8 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
         setQuote(q);
         setQuoteBook({ origin: 'live', quotes: { [sku]: q }, fetchedAt: Date.now() });
         setQuoteStatus('ready');
+        setQuoteLockedAt(resetQuoteLock(Date.now()));
+        setNowMs(Date.now());
       })
       .catch(() => {
         if (cancelled) return;
@@ -87,9 +104,24 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
     };
     // initialBook is intentionally read only when the modal opens or retries.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sku, isFree, quoteAttempt]);
+  }, [sku, isFree, quoteAttempt, tier]);
 
   const retryQuote = useCallback(() => setQuoteAttempt((n) => n + 1), []);
+  // 1-tap Refresh quote: re-fetches GET /api/pegpay/quote?sku=... ; a successful load resets the 90s lock.
+  const refreshQuote = retryQuote;
+
+  const hasLock = Boolean(tier) && !isFree && quoteLockedAt != null;
+  useEffect(() => {
+    if (!hasLock) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasLock, quoteLockedAt]);
+
+  // Use wall-clock time so the lock keeps counting while a refresh is in flight.
+  const secondsRemaining = quoteSecondsRemaining(quoteLockedAt, Math.max(nowMs, Date.now()));
+  // Stays expired through an in-flight or failed refresh; only a successful live load resets the lock.
+  const quoteExpired = hasLock && isQuoteExpired(secondsRemaining);
 
   if (!tier) return null;
 
@@ -98,6 +130,16 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
 
   async function handleConfirm() {
     if (!tier || !priceReady) return;
+    if (
+      !canPayWithQuote({
+        priceReady,
+        isFree,
+        secondsRemaining: quoteSecondsRemaining(quoteLockedAt, Date.now()),
+        quoteStatus,
+        hasLock: quoteLockedAt != null,
+      })
+    )
+      return;
     setSubmitting(true);
     setErr(null);
     try {
@@ -176,6 +218,58 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
               <span className="h-2 w-2 rounded-full bg-[#10B981]" aria-hidden="true" />
               {quoteFreshnessLabel(quoteBook, tier.sku)}
             </span>
+          </div>
+        )}
+
+        {/* 90s quote freshness countdown + 1-tap Refresh quote */}
+        {hasLock && quote && (quoteStatus !== 'error' || quoteExpired) && (
+          <div
+            data-testid="quote-countdown"
+            data-expired={quoteExpired ? 'true' : 'false'}
+            className={
+              'mt-3 flex flex-col gap-3 rounded-2xl border p-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between ' +
+              (quoteExpired ? 'border-[#EAB308]/50 bg-[#EAB308]/10' : 'border-[#14162B]/10 bg-white')
+            }
+          >
+            {quoteExpired ? (
+              <p
+                role="status"
+                data-testid="quote-expired-banner"
+                className="flex min-w-0 flex-1 items-start gap-2 text-sm font-semibold text-[#7A5A00]"
+              >
+                <TimerOff className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{QUOTE_EXPIRED_MESSAGE}</span>
+              </p>
+            ) : (
+              <p
+                data-testid="quote-countdown-label"
+                className="flex min-w-0 flex-1 items-center gap-2 text-sm font-semibold text-[#14162B]"
+              >
+                <Clock className="h-4 w-4 shrink-0 text-[#F05A3B]" aria-hidden="true" />
+                <span className="whitespace-nowrap">
+                  Quote locked for{' '}
+                  <span className="tabular-nums font-extrabold" data-testid="quote-countdown-time">
+                    {formatCountdown(secondsRemaining)}
+                  </span>
+                </span>
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={refreshQuote}
+              disabled={quoteStatus === 'loading'}
+              aria-busy={quoteStatus === 'loading'}
+              data-testid="refresh-quote"
+              className={
+                'inline-flex min-h-[44px] min-w-[44px] w-full shrink-0 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition disabled:opacity-60 sm:w-auto ' +
+                (quoteExpired
+                  ? 'bg-[#14162B] text-white hover:bg-[#23274A]'
+                  : 'border border-[#14162B]/15 bg-[#FAF8F5] text-[#14162B] hover:bg-white')
+              }
+            >
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              {quoteStatus === 'loading' ? 'Refreshing quote' : 'Refresh quote'}
+            </button>
           </div>
         )}
 
@@ -280,7 +374,7 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
         <div className="mt-6 flex flex-col gap-2">
           <button
             type="button"
-            disabled={submitting || !priceReady}
+            disabled={submitting || !priceReady || quoteExpired}
             aria-busy={quoteLoading || submitting}
             onClick={handleConfirm}
             className="inline-flex min-h-[52px] w-full items-center justify-center rounded-2xl bg-[#F05A3B] px-5 py-3.5 text-base font-extrabold text-white shadow-md transition hover:bg-[#D94527] disabled:opacity-60"
@@ -293,6 +387,8 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
                   ? quoteLoading
                     ? 'Loading live Pi price'
                     : 'Live Pi price unavailable'
+                  : quoteExpired
+                    ? 'Quote expired — refresh to pay'
                   : 'Pay ' + formatPiAmount(quote.piTotal) + ' with Pi Wallet'}
           </button>
           <button

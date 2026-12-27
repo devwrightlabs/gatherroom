@@ -34,6 +34,7 @@ import { compressPhotoFile } from '../utils/imageCompress';
 import { generateSafeAutoName, sanitizeGuestText } from '../utils/triviaTools';
 import { EmptyStateCard, ErrorStateCard, LoadingSkeletonGrid } from '../components/StateViews';
 import { HostTipJarCard } from '../components/HostTipJarCard';
+import { PiShareBanner } from '../components/PiShareBanner';
 import { signInWithPi, type PiUser } from '../utils/piSdk';
 
 interface Props {
@@ -843,6 +844,8 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
           </section>
         </>
       )}
+
+      {!code && <PiShareBanner onToast={onToast} />}
     </main>
   );
 }
