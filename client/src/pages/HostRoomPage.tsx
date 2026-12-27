@@ -413,7 +413,7 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
 
       {!loading && !error && room && (
         <>
-          {guestCard && <GuestInfoCardView card={guestCard} />}
+          {guestCard && <GuestInfoCardView card={guestCard} unverified />}
 
           {/* Room Header + Quick Navigation */}
           <section className="rounded-3xl bg-[#14162B] p-6 text-white shadow-lg">
@@ -794,7 +794,7 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
           <RunOfShowCueClock
             roomCode={room.code}
             schedule={room.schedule}
-            canPin={Boolean(user)}
+            canManage={Boolean(room.cohostToken)}
             onPin={(text) => void sendCommand({ announcement: text }, 'Pinned Now & Next to the room banner!')}
             onToast={onToast}
           />
