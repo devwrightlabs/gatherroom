@@ -9,7 +9,8 @@
 --
 -- NOT APPLIED to any live database. Applying this migration and binding D1 as DB on
 -- the gatherroom-app Pages project both require Brenden's explicit approval.
--- Until then the Worker keeps using in-memory rooms (safe to deploy before migration).
+-- Until a D1 database is bound, the Worker keeps using in-memory rooms (safe to deploy
+-- before binding). Once DB is bound, room requests return 503 until this migration is applied.
 
 CREATE TABLE IF NOT EXISTS room_states (
   code TEXT PRIMARY KEY,
