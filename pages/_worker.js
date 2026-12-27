@@ -603,13 +603,27 @@ async function authorizeHostAction(req, env, room, body) {
   };
 }
 
-async function viewerRoomAccess(req, env, room, body) {
-  // Demo rooms never hand out a cohostToken, while keeping sandbox host controls open.
+function wantsDemoHostView(req, body) {
+  const header = (req.headers.get('x-demo-host') || '').trim().toLowerCase();
+  if (header === '1' || header === 'true') return true;
+  return Boolean(body && body.demoHost === true);
+}
+
+async function viewerRoomAccess(req, env, room, body, options = {}) {
+  // Demo rooms default to the filtered guest view (approved photos only, no guest
+  // sessionIds, never cohostToken). Visitors only receive pending/hidden demo photos
+  // when they explicitly opt into demo host view (x-demo-host: 1) or run a host action.
+  if (isDemoRoomCode(room.code)) {
+    return {
+      includeHostData: Boolean(options.isHostAction) || wantsDemoHostView(req, body),
+      includeCohost: false,
+    };
+  }
   // Real rooms grant host data and cohostToken only to the verified host or a valid co-host.
   const auth = await authorizeHostAction(req, env, room, body);
   return {
     includeHostData: auth.ok,
-    includeCohost: !isDemoRoomCode(room.code) && auth.ok,
+    includeCohost: auth.ok,
   };
 }
 
@@ -698,7 +712,11 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
 
   // ── Rooms ──
   if (p === '/api/rooms' && m === 'GET') {
-    const list = Array.from(memRooms.values()).map((r) => ({
+    const session = await verifySessionToken(env, readCookieSession(req));
+    const visibleRooms = Array.from(memRooms.values()).filter(
+      (r) => isDemoRoomCode(r.code) || (session && r.hostUid === session.uid)
+    );
+    const list = visibleRooms.map((r) => ({
       id: r.id,
       code: r.code,
       title: r.title,
@@ -768,12 +786,22 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
         const g = room.guests.find((x) => x.sessionId === body.kickSessionId);
         if (g) g.isKicked = true;
       }
-      return json({ room: roomView(room, await viewerRoomAccess(req, env, room, body)) });
+      return json({ room: roomView(room, await viewerRoomAccess(req, env, room, body, { isHostAction: true })) });
     }
 
     if (seg[3] === 'photos' && seg.length === 4 && m === 'POST') {
       if (room.isFrozen) return json({ error: 'Room is currently paused by the host' }, 423);
       const body = await readJsonBody(req);
+      if (isDemoRoomCode(room.code) && typeof body?.dataUrl === 'string' && body.dataUrl.trim().length > 0) {
+        return json(
+          {
+            error: 'DEMO_PRIVATE_UPLOAD_DISABLED',
+            message:
+              'Private photo uploads are disabled in public demo rooms. Use Sample Snap to test the wall, or sign in with Pi to create your own private room.',
+          },
+          400
+        );
+      }
       const guestName = String(body?.guestName || 'Guest').trim().slice(0, 40);
       if (!checkPhotoRateLimit(code, guestName)) {
         return json({ error: 'Upload rate limit reached (25 photos per guest per hour)' }, 429);
@@ -805,7 +833,7 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
       if (body.status === 'approved' || body.status === 'hidden' || body.status === 'pending') {
         ph.status = body.status;
       }
-      return json({ photo: ph, room: roomView(room, await viewerRoomAccess(req, env, room, body)) });
+      return json({ photo: ph, room: roomView(room, await viewerRoomAccess(req, env, room, body, { isHostAction: true })) });
     }
 
     if (seg[3] === 'photos' && seg[4] && seg[5] === 'heart' && m === 'POST') {
@@ -919,6 +947,16 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
 
     if (seg[3] === 'guestbook' && m === 'POST') {
       const body = await readJsonBody(req);
+      if (isDemoRoomCode(room.code) && typeof body?.selfieDataUrl === 'string' && body.selfieDataUrl.trim().length > 0) {
+        return json(
+          {
+            error: 'DEMO_PRIVATE_UPLOAD_DISABLED',
+            message:
+              'Private selfie uploads are disabled in public demo rooms. Sign in with Pi to create your own private room.',
+          },
+          400
+        );
+      }
       const message = String(body?.message || '').trim().slice(0, 400);
       if (!message) return json({ error: 'Message is required' }, 400);
       const entry = {

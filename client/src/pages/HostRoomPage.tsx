@@ -113,6 +113,7 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
     writeDemoHostView(activeCode, on);
     setDemoHostView(on);
     onToast('success', on ? 'Demo host view on. Try the host controls.' : 'Back to the guest view.');
+    void loadRoom();
   }
 
   const joinUrl =
@@ -209,6 +210,10 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
 
   async function handlePhotoUpload(file?: File) {
     if (!room) return;
+    if (file && isDemoRoomCode(room.code)) {
+      onToast('error', 'Private photo uploads are disabled in public demo rooms. Use Sample Snap to test the wall.');
+      return;
+    }
     setUploading(true);
     try {
       let dataUrl: string | undefined;
@@ -737,6 +742,17 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
               )}
             </div>
 
+            {/* Demo privacy notice */}
+            {isDemoRoom && (
+              <p
+                className="mt-4 rounded-2xl border border-[#14162B]/10 bg-[#FAF8F5] px-4 py-3 text-sm text-[#525870]"
+                data-testid="demo-upload-notice"
+              >
+                Public demo room — private photo uploads are disabled so personal photos are never shared here. Use{' '}
+                <strong className="font-bold text-[#14162B]">Sample Snap</strong> to test the photo wall, or create your own private room.
+              </p>
+            )}
+
             {/* Guest Upload Bar */}
             <div className="mt-4 grid grid-cols-1 gap-3 rounded-2xl bg-[#FAF8F5] p-4 sm:grid-cols-4">
               <input
@@ -757,26 +773,31 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
                 className="min-h-[44px] rounded-xl border border-[#14162B]/15 bg-white px-3 text-sm text-[#14162B] sm:col-span-2"
               />
               <div className="flex gap-2">
-                <label className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#14162B] px-3 text-xs font-extrabold text-white hover:bg-[#23274A]">
-                  <Upload className="h-4 w-4" aria-hidden="true" />
-                  <span>{uploading ? 'Uploading...' : 'Upload Photo'}</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    className="sr-only"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) handlePhotoUpload(f);
-                    }}
-                  />
-                </label>
+                {!isDemoRoom && (
+                  <label className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#14162B] px-3 text-xs font-extrabold text-white hover:bg-[#23274A]">
+                    <Upload className="h-4 w-4" aria-hidden="true" />
+                    <span>{uploading ? 'Uploading...' : 'Upload Photo'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="sr-only"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) handlePhotoUpload(f);
+                      }}
+                    />
+                  </label>
+                )}
                 <button
                   type="button"
                   disabled={uploading}
                   onClick={() => handlePhotoUpload()}
-                  className="inline-flex min-h-[44px] items-center justify-center rounded-xl bg-[#F05A3B] px-3 text-xs font-extrabold text-white hover:bg-[#D94527]"
+                  className={
+                    'inline-flex min-h-[44px] items-center justify-center rounded-xl bg-[#F05A3B] px-3 text-xs font-extrabold text-white hover:bg-[#D94527]' +
+                    (isDemoRoom ? ' flex-1' : '')
+                  }
                 >
-                  Quick Snap
+                  {isDemoRoom ? (uploading ? 'Posting...' : 'Sample Snap') : 'Quick Snap'}
                 </button>
               </div>
             </div>
