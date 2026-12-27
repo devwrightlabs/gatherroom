@@ -603,7 +603,10 @@ async function authorizeHostAction(req, env, room, body) {
 }
 
 async function viewerMaySeeCohostToken(req, env, room, body) {
-  if (isDemoRoomCode(room.code)) return true;
+  // Demo rooms never hand out a cohostToken. Demo visitors get the guest view;
+  // the demo host view is a client-side switch and needs no token, because demo
+  // host actions stay open for the sandbox preview.
+  if (isDemoRoomCode(room.code)) return false;
   const auth = await authorizeHostAction(req, env, room, body);
   return auth.ok;
 }
@@ -776,7 +779,7 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
       if (body.status === 'approved' || body.status === 'hidden' || body.status === 'pending') {
         ph.status = body.status;
       }
-      return json({ photo: ph, room: roomView(room, true) });
+      return json({ photo: ph, room: roomView(room, await viewerMaySeeCohostToken(req, env, room, body)) });
     }
 
     if (seg[3] === 'photos' && seg[4] && seg[5] === 'heart' && m === 'POST') {

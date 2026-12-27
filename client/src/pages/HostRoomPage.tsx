@@ -31,6 +31,14 @@ import {
 } from '../utils/api';
 import { buildQrTableTentPdf } from '../utils/pdfTableTent';
 import { RunOfShowCueClock } from '../components/RunOfShowCueClock';
+import { GuestNextStepCard } from '../components/GuestNextStepCard';
+import {
+  canManageRoom,
+  isDemoRoomCode,
+  readDemoHostView,
+  resolveRoomViewRole,
+  writeDemoHostView,
+} from '../utils/roomRole';
 import { GuestInfoCardEditor, GuestInfoCardView, useGuestCardFromHash } from '../components/GuestInfoCard';
 import { compressPhotoFile } from '../utils/imageCompress';
 import { generateSafeAutoName, sanitizeGuestText } from '../utils/triviaTools';
@@ -95,6 +103,17 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
   const [uploading, setUploading] = useState(false);
   const [announcementInput, setAnnouncementInput] = useState('');
   const guestCard = useGuestCardFromHash();
+  const [demoHostView, setDemoHostView] = useState(() => readDemoHostView(activeCode));
+
+  useEffect(() => {
+    setDemoHostView(readDemoHostView(activeCode));
+  }, [activeCode]);
+
+  function switchDemoView(on: boolean) {
+    writeDemoHostView(activeCode, on);
+    setDemoHostView(on);
+    onToast('success', on ? 'Demo host view on. Try the host controls.' : 'Back to the guest view.');
+  }
 
   const joinUrl =
     (typeof window !== 'undefined' ? window.location.origin : 'https://gatherroom.pages.dev') +
@@ -276,6 +295,11 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
   const pendingPhotos = room ? room.photos.filter((p) => p.status === 'pending') : [];
   const approvedPhotos = room ? room.photos.filter((p) => p.status === 'approved') : [];
   const activeGuests = room ? room.guests.filter((g) => !g.isKicked) : [];
+  const viewRole = room
+    ? resolveRoomViewRole({ code: room.code, hasCohostToken: Boolean(room.cohostToken), demoHostView })
+    : 'guest';
+  const canManage = canManageRoom(viewRole);
+  const isDemoRoom = room ? isDemoRoomCode(room.code) : false;
 
   return (
     <main id="main" className="mx-auto max-w-6xl space-y-8 px-4 py-6 sm:py-8">
@@ -415,6 +439,40 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
         <>
           {guestCard && <GuestInfoCardView card={guestCard} unverified />}
 
+          {isDemoRoom && (
+            <section
+              className="rounded-3xl border border-[#14162B]/10 bg-white p-5 shadow-xs"
+              aria-labelledby="demo-view-heading"
+              data-testid="demo-view-switch"
+            >
+              <p className="text-xs font-bold uppercase tracking-wider text-[#B23A22]">Demo room {room.code}</p>
+              <h2 id="demo-view-heading" className="mt-1 text-lg font-extrabold text-[#14162B]">
+                {canManage ? 'You are trying the demo host view' : 'See this event the way a guest sees it'}
+              </h2>
+              <p className="mt-1 text-sm text-[#525870]">
+                {canManage
+                  ? 'Host controls are on for this demo only. Nothing here touches a real event, and no co-host link is shared.'
+                  : 'Guests should not land on host controls. You are in the guest view. Switch to the demo host view to try moderating.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => switchDemoView(!canManage)}
+                aria-pressed={canManage}
+                data-testid="demo-view-toggle"
+                className={
+                  'mt-3 inline-flex min-h-[48px] w-full items-center justify-center rounded-xl px-4 text-sm font-extrabold sm:w-auto ' +
+                  (canManage
+                    ? 'border border-[#14162B]/15 bg-[#FAF8F5] text-[#14162B] hover:bg-[#14162B]/5'
+                    : 'bg-[#14162B] text-white hover:bg-[#23274A]')
+                }
+              >
+                {canManage ? 'Back to guest view' : 'Try the demo host view'}
+              </button>
+            </section>
+          )}
+
+          {!canManage && <GuestNextStepCard roomCode={room.code} schedule={room.schedule} />}
+
           {/* Room Header + Quick Navigation */}
           <section className="rounded-3xl bg-[#14162B] p-6 text-white shadow-lg">
             <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
@@ -465,8 +523,9 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
             </div>
           </section>
 
-          {/* Host Command Deck + QR Table-Tent Studio */}
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1.25fr_0.75fr]">
+          {/* Host Command Deck + QR Table-Tent Studio (host and demo host view only) */}
+          {canManage && (
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1.25fr_0.75fr]" data-testid="host-command-deck">
             {/* Host Command Deck */}
             <section className="rounded-3xl border border-[#14162B]/10 bg-white p-6 shadow-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -591,7 +650,7 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
 
               {/* Co-Host Link & 1-Tap Kick */}
               <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-[#14162B]/10 pt-4">
-                {room.cohostToken && (
+                {room.cohostToken && !isDemoRoom && (
                 <button
                   type="button"
                   onClick={() =>
@@ -658,19 +717,24 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
               </div>
             </section>
           </div>
+          )}
 
           {/* Photo Upload + Host Approval Queue */}
-          <section className="rounded-3xl border border-[#14162B]/10 bg-white p-6 shadow-xs">
+          <section id="guest-photo-upload" className="scroll-mt-4 rounded-3xl border border-[#14162B]/10 bg-white p-6 shadow-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="text-lg font-extrabold text-[#14162B]">Live Photo Wall &amp; Moderation Queue</h3>
+                <h3 className="text-lg font-extrabold text-[#14162B]">
+                  {canManage ? 'Live Photo Wall & Moderation Queue' : 'Live Photo Wall'}
+                </h3>
                 <p className="text-xs text-[#525870]">
                   Photos-only Sprint 1 • Auto-compressed &le;2560px JPEG • 25 photos/guest/hr limit
                 </p>
               </div>
-              <span className="rounded-full bg-[#EAB308]/15 px-3 py-1 text-xs font-bold text-[#854D0E]">
-                {pendingPhotos.length} Pending Approval
-              </span>
+              {canManage && (
+                <span className="rounded-full bg-[#EAB308]/15 px-3 py-1 text-xs font-bold text-[#854D0E]">
+                  {pendingPhotos.length} Pending Approval
+                </span>
+              )}
             </div>
 
             {/* Guest Upload Bar */}
@@ -718,7 +782,7 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
             </div>
 
             {/* Pending Approval Queue */}
-            {pendingPhotos.length > 0 && (
+            {canManage && pendingPhotos.length > 0 && (
               <div className="mt-5">
                 <p className="text-xs font-bold uppercase tracking-wider text-[#B45309]">
                   Waiting for Host Approval (Hidden from Big-Screen TV until approved)
@@ -794,11 +858,11 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
           <RunOfShowCueClock
             roomCode={room.code}
             schedule={room.schedule}
-            canManage={Boolean(room.cohostToken)}
+            canManage={canManage}
             onPin={(text) => void sendCommand({ announcement: text }, 'Pinned Now & Next to the room banner!')}
             onToast={onToast}
           />
-          <GuestInfoCardEditor roomCode={room.code} onToast={onToast} />
+          {canManage && <GuestInfoCardEditor roomCode={room.code} onToast={onToast} />}
 
           {/* Schedule (.ics) + Zero-Custody Host Gift / Tip Jar */}
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
