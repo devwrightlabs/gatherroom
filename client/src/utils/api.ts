@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 
 export interface GuestItem {
-  sessionId: string;
+  sessionId?: string;
   displayName: string;
   teamName: string;
   isKicked: boolean;
@@ -41,7 +41,7 @@ export interface TriviaDeckItem {
 }
 
 export interface TriviaScoreItem {
-  sessionId: string;
+  sessionId?: string;
   playerName: string;
   teamName: string;
   score: number;

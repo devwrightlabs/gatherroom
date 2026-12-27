@@ -159,18 +159,22 @@ export function PartySuitePage({ onToast }: Props) {
       onToast('error', 'Add at least one valid "Question | Correct | Wrong 1 | Wrong 2" line.');
       return;
     }
-    const res = await apiJson<{ triviaDecks: RoomData['triviaDecks'] }>(
-      '/api/rooms/' + room.code + '/trivia/deck',
-      {
-        method: 'POST',
-        body: JSON.stringify({ title: bulkTitle.trim() || 'Bulk Imported Deck', source: 'bulk_paste', questions: bulkPreview.questions }),
-      }
-    );
-    setRoom((prev) => (prev ? { ...prev, triviaDecks: res.triviaDecks } : prev));
-    setQIdx(0);
-    setAnswered(null);
-    setSecondsLeft(20);
-    onToast('success', 'Imported ' + bulkPreview.questions.length + '-question trivia deck!');
+    try {
+      const res = await apiJson<{ triviaDecks: RoomData['triviaDecks'] }>(
+        '/api/rooms/' + room.code + '/trivia/deck',
+        {
+          method: 'POST',
+          body: JSON.stringify({ title: bulkTitle.trim() || 'Bulk Imported Deck', source: 'bulk_paste', questions: bulkPreview.questions }),
+        }
+      );
+      setRoom((prev) => (prev ? { ...prev, triviaDecks: res.triviaDecks } : prev));
+      setQIdx(0);
+      setAnswered(null);
+      setSecondsLeft(20);
+      onToast('success', 'Imported ' + bulkPreview.questions.length + '-question trivia deck!');
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Only the room host or a co-host can add trivia decks.');
+    }
   }
 
   async function saveAboutUsDeck() {
@@ -180,18 +184,22 @@ export function PartySuitePage({ onToast }: Props) {
       onToast('error', 'Fill in at least one fun fact.');
       return;
     }
-    const res = await apiJson<{ triviaDecks: RoomData['triviaDecks'] }>(
-      '/api/rooms/' + room.code + '/trivia/deck',
-      {
-        method: 'POST',
-        body: JSON.stringify({ title: 'About ' + aboutHost + ' (5-Fact Quiz)', source: 'about_us', questions: generated }),
-      }
-    );
-    setRoom((prev) => (prev ? { ...prev, triviaDecks: res.triviaDecks } : prev));
-    setQIdx(0);
-    setAnswered(null);
-    setSecondsLeft(20);
-    onToast('success', 'Generated ' + generated.length + '-question "About Us" quiz!');
+    try {
+      const res = await apiJson<{ triviaDecks: RoomData['triviaDecks'] }>(
+        '/api/rooms/' + room.code + '/trivia/deck',
+        {
+          method: 'POST',
+          body: JSON.stringify({ title: 'About ' + aboutHost + ' (5-Fact Quiz)', source: 'about_us', questions: generated }),
+        }
+      );
+      setRoom((prev) => (prev ? { ...prev, triviaDecks: res.triviaDecks } : prev));
+      setQIdx(0);
+      setAnswered(null);
+      setSecondsLeft(20);
+      onToast('success', 'Generated ' + generated.length + '-question "About Us" quiz!');
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Only the room host or a co-host can add trivia decks.');
+    }
   }
 
   async function exportPodiumPng() {
@@ -434,7 +442,7 @@ export function PartySuitePage({ onToast }: Props) {
               <ol className="mt-4 space-y-2.5">
                 {room.triviaScores.slice(0, 6).map((s, idx) => (
                   <li
-                    key={s.sessionId}
+                    key={s.sessionId ?? (s.playerName + '-' + idx)}
                     className="flex items-center justify-between rounded-2xl bg-[#FAF8F5] px-4 py-3 text-sm"
                   >
                     <div className="flex items-center gap-3">
@@ -684,7 +692,7 @@ export function PartySuitePage({ onToast }: Props) {
                   const tx = 100 + 58 * Math.cos(rad(mid));
                   const ty = 100 + 58 * Math.sin(rad(mid));
                   return (
-                    <g key={g.sessionId}>
+                    <g key={g.sessionId ?? (g.displayName + '-' + idx)}>
                       <path
                         d={'M100,100 L' + x1 + ',' + y1 + ' A94,94 0 ' + large + ',1 ' + x2 + ',' + y2 + ' Z'}
                         fill={WHEEL_COLORS[idx % WHEEL_COLORS.length]}

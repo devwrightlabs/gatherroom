@@ -187,8 +187,10 @@ test('(a) real-room moderation, command deck, raffle, and tip confirmation requi
     assert.equal(badCohost.status, 403, 'invalid cohost token ' + path);
   }
 
-  // State unchanged by rejected calls
-  const after = (await (await call('/api/rooms/' + code)).json()).room;
+  // State unchanged by rejected calls (guest view hides pending photos; host view confirms it stayed pending)
+  const afterGuest = (await (await call('/api/rooms/' + code)).json()).room;
+  assert.equal(afterGuest.photos.find((p) => p.id === photoId), undefined);
+  const after = (await (await call('/api/rooms/' + code, { cookie: hostToken })).json()).room;
   assert.equal(after.approvalMode, true);
   assert.equal(after.photos.find((p) => p.id === photoId).status, 'pending');
   assert.equal(after.raffleDraws.length, raffleBefore);
@@ -381,4 +383,182 @@ test('demo rooms strip cohostToken from GET, upload, command, and moderation res
       assert.equal(JSON.stringify(payload).includes(guess), false, 'seeded demo token string must not appear');
     }
   }
+});
+
+test('real rooms send guests only approved photos and zero guest session IDs across GET, upload, heart, and trivia/score; host & co-host keep full access', async () => {
+  const hostCookie = await issueSessionToken(TEST_ENV, { uid: 'pi_priv_host', username: 'priv_host' });
+  const otherCookie = await issueSessionToken(TEST_ENV, { uid: 'pi_priv_guest', username: 'priv_guest' });
+
+  const createdRes = await call('/api/rooms', {
+    method: 'POST',
+    cookie: hostCookie,
+    body: { title: 'Private Gala', approvalMode: true },
+  });
+  assert.equal(createdRes.status, 201);
+  const { room: created } = await createdRes.json();
+  const code = created.code;
+  const cohost = created.cohostToken;
+  assert.ok(cohost);
+
+  const pendingSecretDataUrl = 'data:image/png;base64,PENDING_SECRET_IMAGE_PAYLOAD_12345';
+  const hiddenSecretDataUrl = 'data:image/png;base64,HIDDEN_SECRET_IMAGE_PAYLOAD_67890';
+
+  // Upload two photos (both start pending under approvalMode: true), hide the second one as host
+  const upPendingRes = await call('/api/rooms/' + code + '/photos', {
+    method: 'POST',
+    body: { guestName: 'Alice', caption: 'Secret pending snap', dataUrl: pendingSecretDataUrl },
+  });
+  assert.equal(upPendingRes.status, 201);
+  const upPending = await upPendingRes.json();
+  assert.equal(upPending.photo.status, 'pending');
+  // Upload response room view for guest must not expose pending photos or session IDs
+  assert.equal(upPending.room.photos.every((p) => p.status === 'approved'), true);
+  assert.equal(upPending.room.guests.every((g) => !('sessionId' in g)), true);
+  assert.equal(upPending.room.triviaScores.every((s) => !('sessionId' in s)), true);
+
+  const upHiddenRes = await call('/api/rooms/' + code + '/photos', {
+    method: 'POST',
+    body: { guestName: 'Bob', caption: 'Secret hidden snap', dataUrl: hiddenSecretDataUrl },
+  });
+  assert.equal(upHiddenRes.status, 201);
+  const upHidden = await upHiddenRes.json();
+  const hideRes = await call('/api/rooms/' + code + '/photos/' + upHidden.photo.id + '/moderate', {
+    method: 'POST',
+    cookie: hostCookie,
+    body: { status: 'hidden' },
+  });
+  assert.equal(hideRes.status, 200);
+
+  // Record a trivia score with a guest session ID
+  const scoreRes = await call('/api/rooms/' + code + '/trivia/score', {
+    method: 'POST',
+    body: { sessionId: 'sess_secret_guest_999', playerName: 'Alice', points: 500 },
+  });
+  assert.equal(scoreRes.status, 200);
+  const scoreBody = await scoreRes.json();
+  assert.equal(scoreBody.triviaScores.every((s) => !('sessionId' in s)), true);
+  assert.equal(JSON.stringify(scoreBody).includes('sess_secret_guest_999'), false);
+
+  // Check anonymous guest, signed-in non-host, and wrong cohost token on GET /api/rooms/:code
+  const guestViews = [
+    await call('/api/rooms/' + code),
+    await call('/api/rooms/' + code, { cookie: otherCookie }),
+    await call('/api/rooms/' + code, { cohost: 'wrong_cohost_token' }),
+  ];
+  for (const res of guestViews) {
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('cache-control') || '', /private/);
+    assert.match(res.headers.get('cache-control') || '', /no-store/);
+    assert.match(res.headers.get('vary') || '', /Cookie/i);
+    assert.match(res.headers.get('vary') || '', /x-cohost-token/i);
+    const payload = await res.json();
+    const raw = JSON.stringify(payload);
+    assert.equal(payload.room.cohostToken, undefined);
+    assert.equal(payload.room.photos.length > 0, true);
+    assert.equal(payload.room.photos.every((p) => p.status === 'approved'), true);
+    assert.equal(raw.includes(upPending.photo.id), false, 'pending photo ID must not leak');
+    assert.equal(raw.includes(upHidden.photo.id), false, 'hidden photo ID must not leak');
+    assert.equal(raw.includes(pendingSecretDataUrl), false, 'pending photo dataUrl must not leak');
+    assert.equal(raw.includes(hiddenSecretDataUrl), false, 'hidden photo dataUrl must not leak');
+    assert.equal(payload.room.guests.every((g) => !('sessionId' in g)), true, 'guest sessionId must be stripped');
+    assert.equal(payload.room.triviaScores.every((s) => !('sessionId' in s)), true, 'triviaScores sessionId must be stripped');
+    assert.equal(raw.includes('sess_secret_guest_999'), false, 'submitted trivia sessionId must not leak');
+    assert.equal(raw.includes('"sessionId"'), false, 'no sessionId key anywhere in guest room payload');
+  }
+
+  // Heart endpoint must reject pending/hidden photos for guests and never echo dataUrl
+  const heartPending = await call('/api/rooms/' + code + '/photos/' + upPending.photo.id + '/heart', { method: 'POST' });
+  assert.equal(heartPending.status, 404);
+  assert.equal((await heartPending.text()).includes(pendingSecretDataUrl), false);
+
+  const heartHidden = await call('/api/rooms/' + code + '/photos/' + upHidden.photo.id + '/heart', {
+    method: 'POST',
+    cookie: otherCookie,
+  });
+  assert.equal(heartHidden.status, 404);
+  assert.equal((await heartHidden.text()).includes(hiddenSecretDataUrl), false);
+
+  const approvedPhoto = created.photos.find((p) => p.status === 'approved');
+  assert.ok(approvedPhoto);
+  const heartApproved = await call('/api/rooms/' + code + '/photos/' + approvedPhoto.id + '/heart', { method: 'POST' });
+  assert.equal(heartApproved.status, 200);
+  const heartBody = await heartApproved.json();
+  assert.equal(heartBody.photo.id, approvedPhoto.id);
+  assert.equal(heartBody.photo.hearts, approvedPhoto.hearts + 1);
+  assert.equal('dataUrl' in heartBody.photo, false, 'heart response must not return full photo dataUrl');
+
+  // Host and valid co-host preserve full access (pending + hidden photos, guest sessionIds, cohostToken)
+  for (const opts of [{ cookie: hostCookie }, { cohost }]) {
+    const res = await call('/api/rooms/' + code, opts);
+    assert.equal(res.status, 200);
+    const { room } = await res.json();
+    assert.equal(room.cohostToken, cohost);
+    assert.ok(room.photos.some((p) => p.id === upPending.photo.id && p.status === 'pending'));
+    assert.ok(room.photos.some((p) => p.id === upHidden.photo.id && p.status === 'hidden'));
+    assert.equal(room.guests.every((g) => typeof g.sessionId === 'string' && g.sessionId.length > 0), true);
+  }
+});
+
+test('POST /api/rooms/:code/trivia/deck requires host or co-host on real rooms and stays open on DEMO rooms', async () => {
+  const hostCookie = await issueSessionToken(TEST_ENV, { uid: 'pi_deck_host', username: 'deck_host' });
+  const otherCookie = await issueSessionToken(TEST_ENV, { uid: 'pi_deck_other', username: 'deck_other' });
+
+  const { room } = await (await call('/api/rooms', {
+    method: 'POST',
+    cookie: hostCookie,
+    body: { title: 'Trivia Lock Room' },
+  })).json();
+  const code = room.code;
+  const cohost = room.cohostToken;
+  const sampleDeck = {
+    title: 'Injected Deck',
+    source: 'custom',
+    questions: [{ id: 'q1', prompt: 'Who?', options: ['A', 'B'], correctIndex: 0 }],
+  };
+
+  // Unauthorized requests must fail closed
+  const anonRes = await call('/api/rooms/' + code + '/trivia/deck', { method: 'POST', body: sampleDeck });
+  assert.equal(anonRes.status, 401);
+
+  const otherRes = await call('/api/rooms/' + code + '/trivia/deck', {
+    method: 'POST',
+    cookie: otherCookie,
+    body: sampleDeck,
+  });
+  assert.equal(otherRes.status, 403);
+
+  const badCohostRes = await call('/api/rooms/' + code + '/trivia/deck', {
+    method: 'POST',
+    cohost: 'not_the_real_token',
+    body: sampleDeck,
+  });
+  assert.equal(badCohostRes.status, 403);
+
+  // Confirm unauthorized attempts did not mutate room.triviaDecks
+  const afterBlocked = await (await call('/api/rooms/' + code, { cookie: hostCookie })).json();
+  assert.equal(afterBlocked.room.triviaDecks.some((d) => d.title === 'Injected Deck'), false);
+
+  // Verified host and valid co-host succeed
+  const hostRes = await call('/api/rooms/' + code + '/trivia/deck', {
+    method: 'POST',
+    cookie: hostCookie,
+    body: { ...sampleDeck, title: 'Host Official Deck' },
+  });
+  assert.equal(hostRes.status, 201);
+  assert.equal((await hostRes.json()).deck.title, 'Host Official Deck');
+
+  const cohostRes = await call('/api/rooms/' + code + '/trivia/deck', {
+    method: 'POST',
+    cohost,
+    body: { ...sampleDeck, title: 'Cohost Official Deck' },
+  });
+  assert.equal(cohostRes.status, 201);
+  assert.equal((await cohostRes.json()).deck.title, 'Cohost Official Deck');
+
+  // Seeded DEMO room stays open for sandbox preview
+  const demoRes = await call('/api/rooms/DEMO/trivia/deck', {
+    method: 'POST',
+    body: { ...sampleDeck, title: 'Demo Preview Deck' },
+  });
+  assert.equal(demoRes.status, 201);
 });

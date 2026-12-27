@@ -664,12 +664,12 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
                 )}
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {activeGuests.slice(0, 3).map((g) => (
+                  {activeGuests.filter((g) => Boolean(g.sessionId)).slice(0, 3).map((g) => (
                     <button
                       key={g.sessionId}
                       type="button"
                       onClick={() =>
-                        sendCommand({ kickSessionId: g.sessionId }, 'Removed ' + g.displayName + ' from room.')
+                        g.sessionId && sendCommand({ kickSessionId: g.sessionId }, 'Removed ' + g.displayName + ' from room.')
                       }
                       className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-[#FAF8F5] px-3 text-xs font-semibold text-[#525870] hover:bg-[#FEE2E2] hover:text-[#991B1B]"
                     >
