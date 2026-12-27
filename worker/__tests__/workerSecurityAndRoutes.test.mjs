@@ -780,3 +780,54 @@ test('trivia scores are attributed to a server-signed guest session; a client-su
   assert.equal(hostScores.some((s) => typeof s.sessionId === 'string' && s.sessionId.startsWith('gs_')), true);
   assert.equal(hostScores.some((s) => s.sessionId === 'g_1' && s.playerName !== 'Cosmic Otter'), false);
 });
+
+// ── Follow-up to PR #8 ──────────────────────────────────────────────────────
+
+test('demo moderation returns only the photo id and status unless the caller has demo host access', async () => {
+  for (const code of ['DEMO', 'DEMO26']) {
+    const snap = await (await call('/api/rooms/' + code + '/photos', { method: 'POST', body: { guestName: 'Snap', caption: 'pending snap' } })).json();
+    assert.equal(snap.photo.status, 'pending');
+    assert.equal(typeof snap.photo.dataUrl, 'string');
+
+    // Anyone can moderate a demo sample photo, but without host access the response
+    // must not include the full photo (dataUrl, guestName, caption, ...).
+    const anon = await call('/api/rooms/' + code + '/photos/' + snap.photo.id + '/moderate', { method: 'POST', body: { status: 'hidden' } });
+    assert.equal(anon.status, 200);
+    const anonBody = await anon.json();
+    assert.deepEqual(Object.keys(anonBody.photo).sort(), ['id', 'status'], code + ' anonymous moderation photo must be id + status only');
+    assert.deepEqual(anonBody.photo, { id: snap.photo.id, status: 'hidden' });
+    assert.equal(JSON.stringify(anonBody.photo).includes('data:image'), false, code + ' anonymous moderation photo must not leak image data');
+    assert.equal(anonBody.room.photos.some((p) => p.id === snap.photo.id), false, code + ' hidden sample stays out of the guest room view');
+    assert.equal(anonBody.room.photos.every((p) => p.status === 'approved'), true);
+    assert.equal('hostUid' in anonBody.room, false);
+
+    // Demo host opt-in (header or body) still receives the full photo.
+    const hostHeader = await rawCall('/api/rooms/' + code + '/photos/' + snap.photo.id + '/moderate', { method: 'POST', body: { status: 'approved' }, headers: { 'x-demo-host': '1' } });
+    const hostHeaderBody = await hostHeader.json();
+    assert.equal(hostHeaderBody.photo.id, snap.photo.id);
+    assert.equal(hostHeaderBody.photo.status, 'approved');
+    assert.equal(typeof hostHeaderBody.photo.dataUrl, 'string', code + ' demo host view keeps the full photo');
+
+    const hostBody = await (await call('/api/rooms/' + code + '/photos/' + snap.photo.id + '/moderate', { method: 'POST', body: { status: 'pending', demoHost: true } })).json();
+    assert.equal(typeof hostBody.photo.dataUrl, 'string');
+    assert.equal(hostBody.photo.status, 'pending');
+  }
+});
+
+test('real-room moderation returns the full photo to host and co-host, and rejects guests', async () => {
+  const hostToken = await issueSessionToken(TEST_ENV, { uid: 'pi_host_moderate_full', username: 'moderate_host' });
+  const room = await createRealRoom(hostToken, 'Moderation Room');
+  const upload = await (await call('/api/rooms/' + room.code + '/photos', { method: 'POST', body: { guestName: 'Guest', caption: 'real photo' } })).json();
+  const photoId = upload.photo.id;
+
+  const guest = await call('/api/rooms/' + room.code + '/photos/' + photoId + '/moderate', { method: 'POST', body: { status: 'approved' } });
+  assert.equal(guest.status, 401);
+
+  const host = await (await call('/api/rooms/' + room.code + '/photos/' + photoId + '/moderate', { method: 'POST', body: { status: 'approved' }, cookie: hostToken })).json();
+  assert.equal(typeof host.photo.dataUrl, 'string');
+  assert.equal(host.photo.status, 'approved');
+
+  const cohost = await (await call('/api/rooms/' + room.code + '/photos/' + photoId + '/moderate', { method: 'POST', body: { status: 'hidden' }, cohost: room.cohostToken })).json();
+  assert.equal(typeof cohost.photo.dataUrl, 'string');
+  assert.equal(cohost.photo.status, 'hidden');
+});
