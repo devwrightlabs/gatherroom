@@ -1123,7 +1123,12 @@ async function handleRoomRequest(req, env, seg, m, code, room) {
       if (body.status === 'approved' || body.status === 'hidden' || body.status === 'pending') {
         ph.status = body.status;
       }
-      return json({ photo: ph, room: roomView(room, await viewerRoomAccess(req, env, room, body)) });
+      // The top-level photo carries the full image (dataUrl). Only callers with host
+      // access get it; anyone else (e.g. a demo visitor moderating a sample photo)
+      // gets just the photo id and its new status.
+      const moderationAccess = await viewerRoomAccess(req, env, room, body);
+      const moderatedPhoto = moderationAccess.includeHostData ? ph : { id: ph.id, status: ph.status };
+      return json({ photo: moderatedPhoto, room: roomView(room, moderationAccess) });
     }
 
     if (seg[3] === 'photos' && seg[4] && seg[5] === 'heart' && m === 'POST') {
