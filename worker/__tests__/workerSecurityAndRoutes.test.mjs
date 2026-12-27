@@ -666,3 +666,117 @@ test('demo rooms give guests the filtered view, block private photo/selfie uploa
   assert.equal('cohostToken' in demoHostRoom, false);
   assert.ok(demoHostRoom.photos.some((p) => p.id === snapBody.photo.id && p.status === 'pending'));
 });
+
+// ── Follow-up to PR #7 ──────────────────────────────────────────────────────
+
+function cookieFromSetCookie(res, name) {
+  const raw = res.headers.get('set-cookie') || '';
+  const m = raw.match(new RegExp('(?:^|,\\s*)' + name + '=([^;]+)'));
+  return m ? decodeURIComponent(m[1]) : '';
+}
+
+async function rawCall(path, { method = 'GET', body, headers = {} } = {}) {
+  const h = { 'content-type': 'application/json', ...headers };
+  return handleApi(
+    new Request(BASE + path, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) }),
+    new URL(BASE + path),
+    TEST_ENV
+  );
+}
+
+test('demo command and moderation responses return the filtered guest view unless the caller opted into demo host view', async () => {
+  for (const code of ['DEMO', 'DEMO26']) {
+    const snap = await (await call('/api/rooms/' + code + '/photos', { method: 'POST', body: { guestName: 'Snap', caption: 'pending snap' } })).json();
+    assert.equal(snap.photo.status, 'pending');
+
+    const cmdRes = await call('/api/rooms/' + code + '/command', { method: 'POST', body: { announcement: 'Hello guests' } });
+    assert.equal(cmdRes.status, 200);
+    const cmd = (await cmdRes.json()).room;
+    assert.equal(cmd.photos.every((p) => p.status === 'approved'), true, code + ' command response must hide pending photos');
+    assert.equal(cmd.photos.some((p) => p.id === snap.photo.id), false);
+    assert.equal(JSON.stringify(cmd).includes('"sessionId"'), false, code + ' command response must strip sessionIds');
+    assert.equal('cohostToken' in cmd, false);
+    assert.equal('hostUid' in cmd, false);
+
+    const modRes = await call('/api/rooms/' + code + '/photos/' + snap.photo.id + '/moderate', { method: 'POST', body: { status: 'pending' } });
+    assert.equal(modRes.status, 200);
+    const mod = (await modRes.json()).room;
+    assert.equal(mod.photos.every((p) => p.status === 'approved'), true, code + ' moderation response must hide pending photos');
+    assert.equal(JSON.stringify(mod).includes('"sessionId"'), false);
+    assert.equal('hostUid' in mod, false);
+
+    // Opted-in demo host view still gets the full demo moderation view (never cohostToken)
+    const hostCmd = (await (await rawCall('/api/rooms/' + code + '/command', { method: 'POST', body: { activeMode: 'photos' }, headers: { 'x-demo-host': '1' } })).json()).room;
+    assert.ok(hostCmd.photos.some((p) => p.id === snap.photo.id && p.status === 'pending'), code + ' demo host view sees pending snap');
+    assert.equal('cohostToken' in hostCmd, false);
+    const hostMod = (await (await rawCall('/api/rooms/' + code + '/photos/' + snap.photo.id + '/moderate', { method: 'POST', body: { status: 'pending', demoHost: true } })).json()).room;
+    assert.ok(hostMod.photos.some((p) => p.id === snap.photo.id && p.status === 'pending'));
+  }
+});
+
+test('guest views omit hostUid on demo and real rooms; host and co-host still receive it', async () => {
+  const demoGuest = (await (await call('/api/rooms/DEMO26')).json()).room;
+  assert.equal('hostUid' in demoGuest, false);
+  const demoHost = (await (await rawCall('/api/rooms/DEMO26', { headers: { 'x-demo-host': '1' } })).json()).room;
+  assert.equal(typeof demoHost.hostUid, 'string');
+
+  const hostToken = await issueSessionToken(TEST_ENV, { uid: 'pi_host_uid_privacy', username: 'uid_host' });
+  const room = await createRealRoom(hostToken, 'Host Uid Room');
+  const guest = (await (await call('/api/rooms/' + room.code)).json()).room;
+  assert.equal('hostUid' in guest, false);
+  assert.equal(JSON.stringify(guest).includes('pi_host_uid_privacy'), false);
+  const other = await issueSessionToken(TEST_ENV, { uid: 'pi_someone_else', username: 'someone' });
+  const nonHost = (await (await call('/api/rooms/' + room.code, { cookie: other })).json()).room;
+  assert.equal('hostUid' in nonHost, false);
+  const upload = await (await call('/api/rooms/' + room.code + '/photos', { method: 'POST', body: { guestName: 'G', caption: 'c' } })).json();
+  assert.equal('hostUid' in upload.room, false);
+  const hostView = (await (await call('/api/rooms/' + room.code, { cookie: hostToken })).json()).room;
+  assert.equal(hostView.hostUid, 'pi_host_uid_privacy');
+  const cohostView = (await (await call('/api/rooms/' + room.code, { cohost: room.cohostToken })).json()).room;
+  assert.equal(cohostView.hostUid, 'pi_host_uid_privacy');
+});
+
+test('trivia scores are attributed to a server-signed guest session; a client-supplied sessionId cannot take over another score', async () => {
+  const hostToken = await issueSessionToken(TEST_ENV, { uid: 'pi_host_trivia_signed', username: 'trivia_host' });
+  const room = await createRealRoom(hostToken, 'Signed Trivia Room');
+  const path = '/api/rooms/' + room.code + '/trivia/score';
+
+  // First score: server issues an HttpOnly signed guest cookie
+  const first = await rawCall(path, { method: 'POST', body: { sessionId: 'g_1', playerName: 'Mallory', points: 100 } });
+  assert.equal(first.status, 200);
+  const setCookie = first.headers.get('set-cookie') || '';
+  assert.match(setCookie, /^gatherroom_guest=/);
+  assert.match(setCookie, /HttpOnly/);
+  assert.match(setCookie, /Secure/);
+  const guestToken = cookieFromSetCookie(first, 'gatherroom_guest');
+  assert.ok(guestToken.includes('.'));
+
+  // Same signed session keeps accumulating on its own entry
+  const second = await rawCall(path, { method: 'POST', body: { playerName: 'Mallory', points: 50 }, headers: { cookie: 'gatherroom_guest=' + encodeURIComponent(guestToken) } });
+  assert.equal(second.status, 200);
+  assert.equal(second.headers.get('set-cookie'), null, 'existing valid guest session is reused');
+
+  // Attacker replays the seeded guest session id g_1 and the victim's name without a cookie
+  const attack = await rawCall(path, { method: 'POST', body: { sessionId: 'g_1', playerName: 'Cosmic Otter', points: 2000 } });
+  assert.equal(attack.status, 200);
+  const attackToken = cookieFromSetCookie(attack, 'gatherroom_guest');
+  assert.notEqual(attackToken, guestToken);
+
+  // Forged / tampered cookie is rejected and replaced with a fresh signed session
+  const tampered = guestToken.slice(0, -2) + (guestToken.endsWith('AA') ? 'BB' : 'AA');
+  const forged = await rawCall(path, { method: 'POST', body: { playerName: 'Mallory', points: 2000 }, headers: { cookie: 'gatherroom_guest=' + encodeURIComponent(tampered) } });
+  assert.match(forged.headers.get('set-cookie') || '', /^gatherroom_guest=/);
+
+  // A host session token is not accepted as a guest session
+  const hostAsGuest = await rawCall(path, { method: 'POST', body: { playerName: 'X', points: 1 }, headers: { cookie: 'gatherroom_guest=' + encodeURIComponent(hostToken) } });
+  assert.match(hostAsGuest.headers.get('set-cookie') || '', /^gatherroom_guest=/);
+
+  const hostScores = (await (await call('/api/rooms/' + room.code, { cookie: hostToken })).json()).room.triviaScores;
+  const seeded = hostScores.find((s) => s.sessionId === 'g_1');
+  assert.equal(seeded.score, 3450, 'seeded guest g_1 score must be unchanged by spoofed sessionId');
+  const mallory = hostScores.filter((s) => s.playerName === 'Mallory');
+  assert.equal(mallory.length, 2, 'tampered cookie must not continue the original Mallory session');
+  assert.deepEqual(mallory.map((s) => s.score).sort((a, b) => a - b), [150, 2000]);
+  assert.equal(hostScores.some((s) => typeof s.sessionId === 'string' && s.sessionId.startsWith('gs_')), true);
+  assert.equal(hostScores.some((s) => s.sessionId === 'g_1' && s.playerName !== 'Cosmic Otter'), false);
+});

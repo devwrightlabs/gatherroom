@@ -102,7 +102,8 @@ export interface RoomData {
   code: string;
   title: string;
   eventType: string;
-  hostUid: string;
+  /** Only present for the host / co-host / demo host view; omitted from guest views. */
+  hostUid?: string;
   hostUsername: string;
   hostPiHandle: string;
   activeMode: string;
