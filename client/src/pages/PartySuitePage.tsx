@@ -29,6 +29,7 @@ import {
   type AboutUsFact,
 } from '../utils/triviaTools';
 import { renderPodiumPngDataUrl } from '../utils/podiumCard';
+import { canManageRoom, readDemoHostView, resolveRoomViewRole } from '../utils/roomRole';
 import { ErrorStateCard, LoadingSkeletonGrid } from '../components/StateViews';
 
 interface Props {
@@ -50,15 +51,8 @@ export function PartySuitePage({ onToast }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<SuiteTab>('trivia');
 
-  // Persistent session_id for reconnect resilience
-  const [sessionId] = useState(() => {
-    if (typeof window === 'undefined') return 'sess_ssr';
-    const existing = window.localStorage.getItem('gr_session_id');
-    if (existing) return existing;
-    const fresh = 'sess_' + Math.random().toString(36).slice(2, 10);
-    window.localStorage.setItem('gr_session_id', fresh);
-    return fresh;
-  });
+  // Trivia scores are attributed by a server-signed, HttpOnly guest session cookie
+  // (gatherroom_guest). The browser no longer picks or sends its own session id.
 
   const [playerName, setPlayerName] = useState(() => generateSafeAutoName(4));
   const [qIdx, setQIdx] = useState(0);
@@ -124,6 +118,18 @@ export function PartySuitePage({ onToast }: Props) {
   const bulkPreview = useMemo(() => parseBulkTriviaDeck(bulkText), [bulkText]);
   const eligibleGuests = useMemo(() => (room ? room.guests.filter((g) => !g.isKicked) : []), [room]);
 
+  // Deck import / quiz builder are host tools. Real rooms: only when the server returned the
+  // co-host token (host or co-host link). Demo rooms: only in the opted-in demo host view.
+  const canManageDecks = room
+    ? canManageRoom(
+        resolveRoomViewRole({
+          code: room.code,
+          hasCohostToken: Boolean(room.cohostToken),
+          demoHostView: readDemoHostView(room.code),
+        })
+      )
+    : false;
+
   async function submitTriviaAnswer(optionIdx: number) {
     if (!room || !activeQuestion || answered !== null) return;
     setAnswered(optionIdx);
@@ -135,7 +141,7 @@ export function PartySuitePage({ onToast }: Props) {
         '/api/rooms/' + room.code + '/trivia/score',
         {
           method: 'POST',
-          body: JSON.stringify({ sessionId, playerName: cleanName, points: earned }),
+          body: JSON.stringify({ playerName: cleanName, points: earned }),
         }
       );
       setRoom((prev) => (prev ? { ...prev, triviaScores: res.triviaScores } : prev));
@@ -312,7 +318,7 @@ export function PartySuitePage({ onToast }: Props) {
           <div>
             <h1 className="text-2xl font-black text-[#14162B]">Interactive Party Suite</h1>
             <p className="text-xs text-[#525870]">
-              50+ Player Browser Play • Reconnect Session {sessionId.slice(0, 10)} • Zero Wagering
+              50+ Player Browser Play • Score saved to this device • Zero Wagering
             </p>
           </div>
         </div>
@@ -472,8 +478,9 @@ export function PartySuitePage({ onToast }: Props) {
             </section>
           </div>
 
-          {/* 1-Box Bulk Paste Importer + 5-Fact "About Us" Builder */}
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          {/* 1-Box Bulk Paste Importer + 5-Fact "About Us" Builder (host / co-host / demo host only) */}
+          {canManageDecks && (
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2" data-testid="trivia-deck-tools">
             <section className="rounded-3xl border border-[#14162B]/10 bg-white p-6 shadow-xs">
               <h3 className="text-base font-extrabold text-[#14162B]">1-Box Bulk Paste Deck Importer</h3>
               <p className="mt-1 text-xs text-[#525870]">
@@ -557,6 +564,7 @@ export function PartySuitePage({ onToast }: Props) {
               </button>
             </section>
           </div>
+          )}
         </div>
       )}
 

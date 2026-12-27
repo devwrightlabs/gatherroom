@@ -180,6 +180,61 @@ function readCookieSession(req) {
   return null;
 }
 
+const GUEST_COOKIE_NAME = 'gatherroom_guest';
+const GUEST_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+function readCookieValue(req, name) {
+  const cookie = req.headers.get('cookie') || '';
+  for (const part of cookie.split(';')) {
+    const [k, ...rest] = part.trim().split('=');
+    if (k === name) {
+      try {
+        return decodeURIComponent(rest.join('='));
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+/** Server-signed guest session used to attribute trivia scores. Clients cannot choose it. */
+export async function issueGuestSessionToken(env, sid) {
+  const payload = { typ: 'guest', sid, exp: Date.now() + GUEST_SESSION_TTL_MS };
+  const body = base64UrlEncode(new TextEncoder().encode(JSON.stringify(payload)));
+  const sig = await hmacSign(getSessionSecret(env), 'guest:' + body);
+  return body + '.' + sig;
+}
+
+export async function verifyGuestSessionToken(env, token) {
+  if (!token || typeof token !== 'string' || token.length > 512) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
+  const expected = await hmacSign(getSessionSecret(env), 'guest:' + body);
+  if (!safeEqual(sig, expected)) return null;
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(base64UrlDecode(body)));
+    if (!parsed || parsed.typ !== 'guest' || typeof parsed.sid !== 'string') return null;
+    if (!/^gs_[A-Za-z0-9_-]{16,64}$/.test(parsed.sid)) return null;
+    if (typeof parsed.exp !== 'number' || parsed.exp < Date.now()) return null;
+    return { sid: parsed.sid };
+  } catch {
+    return null;
+  }
+}
+
+function newGuestSid() {
+  const bytes = new Uint8Array(18);
+  crypto.getRandomValues(bytes);
+  return 'gs_' + base64UrlEncode(bytes);
+}
+
+function guestCookieHeader(token) {
+  const maxAge = Math.floor(GUEST_SESSION_TTL_MS / 1000);
+  return GUEST_COOKIE_NAME + '=' + encodeURIComponent(token) + '; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=' + maxAge;
+}
+
 function sessionCookieHeader(token) {
   const maxAge = Math.floor(SESSION_TTL_MS / 1000);
   return SESSION_COOKIE_NAME + '=' + encodeURIComponent(token) + '; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=' + maxAge;
@@ -609,13 +664,14 @@ function wantsDemoHostView(req, body) {
   return Boolean(body && body.demoHost === true);
 }
 
-async function viewerRoomAccess(req, env, room, body, options = {}) {
+async function viewerRoomAccess(req, env, room, body, _options = {}) {
   // Demo rooms default to the filtered guest view (approved photos only, no guest
-  // sessionIds, never cohostToken). Visitors only receive pending/hidden demo photos
-  // when they explicitly opt into demo host view (x-demo-host: 1) or run a host action.
+  // sessionIds, never cohostToken, no hostUid). Visitors only receive pending/hidden
+  // demo photos when they explicitly opt into demo host view (x-demo-host: 1).
+  // Running a demo command or moderation action does NOT opt the caller in.
   if (isDemoRoomCode(room.code)) {
     return {
-      includeHostData: Boolean(options.isHostAction) || wantsDemoHostView(req, body),
+      includeHostData: wantsDemoHostView(req, body),
       includeCohost: false,
     };
   }
@@ -648,7 +704,8 @@ function roomView(room, access) {
     const { cohostToken: _cohostToken, ...rest } = room;
     return rest;
   }
-  const { cohostToken: _cohostToken, ...rest } = room;
+  // Guest view: never expose the host's Pi uid.
+  const { cohostToken: _cohostToken, hostUid: _hostUid, ...rest } = room;
   return {
     ...rest,
     photos: Array.isArray(room.photos) ? room.photos.filter((ph) => ph.status === 'approved') : [],
@@ -786,7 +843,7 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
         const g = room.guests.find((x) => x.sessionId === body.kickSessionId);
         if (g) g.isKicked = true;
       }
-      return json({ room: roomView(room, await viewerRoomAccess(req, env, room, body, { isHostAction: true })) });
+      return json({ room: roomView(room, await viewerRoomAccess(req, env, room, body)) });
     }
 
     if (seg[3] === 'photos' && seg.length === 4 && m === 'POST') {
@@ -833,7 +890,7 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
       if (body.status === 'approved' || body.status === 'hidden' || body.status === 'pending') {
         ph.status = body.status;
       }
-      return json({ photo: ph, room: roomView(room, await viewerRoomAccess(req, env, room, body, { isHostAction: true })) });
+      return json({ photo: ph, room: roomView(room, await viewerRoomAccess(req, env, room, body)) });
     }
 
     if (seg[3] === 'photos' && seg[4] && seg[5] === 'heart' && m === 'POST') {
@@ -880,7 +937,16 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
 
     if (seg[3] === 'trivia' && seg[4] === 'score' && m === 'POST') {
       const body = await readJsonBody(req);
-      const sessionId = String(body?.sessionId || 'anon').slice(0, 48);
+      // The score belongs to the server-signed guest session cookie. Any client-supplied
+      // sessionId is ignored so nobody can add points to another player's score.
+      const existingGuest = await verifyGuestSessionToken(env, readCookieValue(req, GUEST_COOKIE_NAME));
+      let guestSid = existingGuest ? existingGuest.sid : null;
+      let issuedGuestCookie = null;
+      if (!guestSid) {
+        guestSid = newGuestSid();
+        issuedGuestCookie = guestCookieHeader(await issueGuestSessionToken(env, guestSid));
+      }
+      const sessionId = guestSid;
       const playerName = String(body?.playerName || 'Guest').slice(0, 40);
       const delta = Math.max(0, Math.min(2000, Number(body?.points || 0)));
       let entry = room.triviaScores.find((s) => s.sessionId === sessionId);
@@ -896,7 +962,7 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
       const triviaScores = access.includeHostData
         ? room.triviaScores
         : room.triviaScores.map(sanitizeTriviaScoreForPublic);
-      return json({ triviaScores });
+      return json({ triviaScores }, 200, issuedGuestCookie ? { 'set-cookie': issuedGuestCookie } : {});
     }
 
     if (seg[3] === 'polls' && m === 'POST') {
