@@ -847,11 +847,11 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
                 </p>
                 <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   {pendingPhotos.map((ph) => (
-                    <div key={ph.id} className="overflow-hidden rounded-2xl border border-[#EAB308]/40 bg-[#FFFBEB]">
+                    <div key={ph.id} className="min-w-0 overflow-hidden rounded-2xl border border-[#EAB308]/40 bg-[#FFFBEB]">
                       <img src={ph.dataUrl} alt={ph.caption} className="h-44 w-full object-cover" />
                       <div className="p-3.5">
-                        <p className="text-sm font-bold text-[#14162B]">{ph.caption}</p>
-                        <p className="text-xs text-[#525870]">{ph.guestName} • {ph.tableTag || 'Main Hall'}</p>
+                        <p className="text-sm font-bold text-[#14162B] [overflow-wrap:anywhere]">{ph.caption}</p>
+                        <p className="text-xs text-[#525870] [overflow-wrap:anywhere]">{ph.guestName} • {ph.tableTag || 'Main Hall'}</p>
                         <div className="mt-3 flex gap-2">
                           <button
                             type="button"
@@ -894,14 +894,14 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
               ) : (
                 <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   {approvedPhotos.map((ph) => (
-                    <article key={ph.id} className="overflow-hidden rounded-2xl border border-[#14162B]/10 bg-white">
+                    <article key={ph.id} className="min-w-0 overflow-hidden rounded-2xl border border-[#14162B]/10 bg-white">
                       <img src={ph.dataUrl} alt={ph.caption} className="h-48 w-full object-cover" />
                       <div className="flex items-center justify-between gap-2 p-3.5">
-                        <div>
-                          <p className="text-sm font-bold text-[#14162B]">{ph.caption}</p>
-                          <p className="text-xs text-[#525870]">{ph.guestName} • {ph.tableTag || 'Main Hall'}</p>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-bold text-[#14162B] [overflow-wrap:anywhere]">{ph.caption}</p>
+                          <p className="text-xs text-[#525870] [overflow-wrap:anywhere]">{ph.guestName} • {ph.tableTag || 'Main Hall'}</p>
                         </div>
-                        <span className="inline-flex items-center gap-1 rounded-full bg-[#F05A3B]/10 px-2.5 py-1 text-xs font-bold text-[#F05A3B]">
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#F05A3B]/10 px-2.5 py-1 text-xs font-bold text-[#F05A3B]">
                           <Flame className="h-3.5 w-3.5" aria-hidden="true" />
                           {ph.hearts}
                         </span>

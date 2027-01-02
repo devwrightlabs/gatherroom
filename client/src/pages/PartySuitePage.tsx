@@ -83,6 +83,9 @@ export function PartySuitePage({ onToast }: Props) {
 
   // Poll creator
   const [newPollQ, setNewPollQ] = useState('');
+  const [challengeTitle, setChallengeTitle] = useState('');
+  const [challengePoints, setChallengePoints] = useState('100');
+  const [savingChallenge, setSavingChallenge] = useState(false);
   const [newPollOpts, setNewPollOpts] = useState('80s Throwbacks, 2000s Pop, Afrobeats, Reggae');
 
   // Raffle spin wheel
@@ -110,17 +113,18 @@ export function PartySuitePage({ onToast }: Props) {
     loadRoom();
   }, [loadRoom]);
 
-  // Trivia round countdown timer
+  const activeDeck = room?.triviaDecks[0] || null;
+  const activeQuestion = activeDeck && activeDeck.questions.length > 0 ? activeDeck.questions[qIdx % activeDeck.questions.length] : null;
+  const hasActiveQuestion = Boolean(activeQuestion);
+
+  // Trivia round countdown timer: runs only while a question is available to answer.
   useEffect(() => {
-    if (tab !== 'trivia' || answered !== null) return;
+    if (tab !== 'trivia' || answered !== null || !hasActiveQuestion) return;
     const id = setInterval(() => {
       setSecondsLeft((s) => (s > 0 ? s - 1 : 0));
     }, 1000);
     return () => clearInterval(id);
-  }, [tab, answered, qIdx]);
-
-  const activeDeck = room?.triviaDecks[0] || null;
-  const activeQuestion = activeDeck && activeDeck.questions.length > 0 ? activeDeck.questions[qIdx % activeDeck.questions.length] : null;
+  }, [tab, answered, qIdx, hasActiveQuestion]);
   const bulkPreview = useMemo(() => parseBulkTriviaDeck(bulkText), [bulkText]);
   const eligibleGuests = useMemo(() => (room ? room.guests.filter((g) => !g.isKicked) : []), [room]);
 
@@ -189,6 +193,40 @@ export function PartySuitePage({ onToast }: Props) {
         setSecondsLeft(20);
       },
     });
+  }
+
+  async function addScavengerChallenges(mode: 'starter' | 'custom') {
+    if (!room || !canManageDecks || savingChallenge) return;
+    if (mode === 'custom') {
+      const points = Number(challengePoints);
+      if (!challengeTitle.trim() || !Number.isInteger(points) || points < 1 || points > 1000) {
+        onToast('error', 'Enter a challenge and a whole number of points from 1 to 1000.');
+        return;
+      }
+    }
+    setSavingChallenge(true);
+    try {
+      await write<{ scavengerChallenges: RoomData['scavengerChallenges'] }>({
+        key: room.code + ':scavenger:add:' + mode,
+        path: '/api/rooms/' + room.code + '/scavenger',
+        body:
+          mode === 'starter'
+            ? { mode: 'starter' }
+            : { mode: 'custom', challenges: [{ title: challengeTitle.trim(), points: Number(challengePoints) }] },
+        expect: { scavengerChallenges: 'array' },
+        failure: 'Could not add scavenger challenges',
+        success: mode === 'starter' ? 'Added starter scavenger challenges' : 'Added scavenger challenge',
+        onRetryStart: () => setSavingChallenge(true),
+        onSuccess: (res) => {
+          setSavingChallenge(false);
+          setRoom((prev) => (prev ? { ...prev, scavengerChallenges: res.scavengerChallenges } : prev));
+          if (mode === 'custom') setChallengeTitle('');
+        },
+        onFailure: () => setSavingChallenge(false),
+      });
+    } finally {
+      setSavingChallenge(false);
+    }
   }
 
   async function saveBulkDeck() {
@@ -343,16 +381,16 @@ export function PartySuitePage({ onToast }: Props) {
 
   return (
     <main id="main" className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:py-8">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex w-full min-w-0 flex-col items-start gap-2 md:w-auto md:flex-row md:items-center md:gap-4">
           <Link
             to={'/room/' + activeCode}
-            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#14162B]/15 bg-white px-3.5 text-xs font-bold text-[#14162B] hover:bg-[#14162B]/5"
+            className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-[#14162B]/15 bg-white px-4 text-xs font-bold text-[#14162B] hover:bg-[#14162B]/5"
           >
             <ArrowLeft className="h-4 w-4" aria-hidden="true" />
             Room {activeCode}
           </Link>
-          <div>
+          <div className="w-full min-w-0 md:w-auto">
             <h1 className="text-2xl font-black text-[#14162B]">Interactive Party Suite</h1>
             <p className="text-xs text-[#525870]">
               50+ Player Browser Play • Score saved to this device • Zero Wagering
@@ -413,15 +451,42 @@ export function PartySuitePage({ onToast }: Props) {
         <div className="space-y-6">
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
             {/* Live Trivia Card */}
+            {!activeQuestion ? (
+              <div className="min-w-0" data-testid="trivia-empty">
+                {canManageDecks ? (
+                  <EmptyStateCard
+                    title="No trivia questions yet"
+                    description="Add trivia questions to start a live round for your guests."
+                    ctaLabel="Add trivia questions"
+                    onCta={() => {
+                      const input = document.getElementById('bulk-trivia-lines');
+                      if (input) {
+                        input.scrollIntoView({ block: 'center' });
+                        input.focus({ preventScroll: true });
+                      }
+                    }}
+                  />
+                ) : (
+                  <EmptyStateCard
+                    title="No trivia questions yet"
+                    description="The host hasn't added trivia questions yet."
+                    ctaLabel="Back to room"
+                    onCta={() => navigate('/room/' + room.code)}
+                  />
+                )}
+              </div>
+            ) : (
             <section className="min-w-0 rounded-3xl bg-[#14162B] p-6 text-white shadow-lg">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="max-w-full rounded-2xl bg-[#F05A3B] px-3 py-1 text-xs font-extrabold [overflow-wrap:anywhere]">
                   {activeDeck?.title || 'Live Trivia'}
                 </span>
+                {activeQuestion && (
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-bold text-[#FDE68A]">
                   <Timer className="h-4 w-4" aria-hidden="true" />
                   {secondsLeft}s left
                 </span>
+                )}
               </div>
 
               {activeQuestion && (
@@ -469,6 +534,8 @@ export function PartySuitePage({ onToast }: Props) {
               )}
             </section>
 
+            )}
+
             {/* Live Leaderboard + 1-Tap PNG Podium Card */}
             <section className="min-w-0 rounded-3xl border border-[#14162B]/10 bg-white p-6 shadow-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -512,6 +579,11 @@ export function PartySuitePage({ onToast }: Props) {
                   </li>
                 ))}
               </ol>
+              {room.triviaScores.length === 0 && (
+                <p className="mt-4 rounded-2xl bg-[#FAF8F5] p-4 text-sm text-[#525870]" data-testid="trivia-scores-empty">
+                  No scores yet
+                </p>
+              )}
             </section>
           </div>
 
@@ -531,6 +603,7 @@ export function PartySuitePage({ onToast }: Props) {
                 className="mt-3 min-h-[44px] w-full rounded-xl border border-[#14162B]/15 bg-[#FAF8F5] px-3.5 text-sm font-bold text-[#14162B]"
               />
               <textarea
+                id="bulk-trivia-lines"
                 rows={4}
                 value={bulkText}
                 onChange={(e) => setBulkText(e.target.value)}
@@ -840,34 +913,103 @@ export function PartySuitePage({ onToast }: Props) {
 
       {/* QR Photo Scavenger Hunt */}
       {!loading && !error && room && tab === 'scavenger' && (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          {room.scavengerChallenges.map((ch) => {
-            const count = room.photos.filter((p) => p.challengeId === ch.id).length;
-            return (
-              <article
-                key={ch.id}
-                className="flex flex-col justify-between rounded-3xl border border-[#14162B]/10 bg-white p-5 shadow-xs"
+        <div className="space-y-6">
+          {room.scavengerChallenges.length === 0 ? (
+            <div data-testid="scavenger-empty">
+              {canManageDecks ? (
+                <EmptyStateCard
+                  title="No scavenger challenges yet"
+                  description="Add three labeled starter photo challenges, or write your own challenge below."
+                  ctaLabel={savingChallenge ? 'Adding challenges...' : 'Add starter challenges'}
+                  onCta={() => void addScavengerChallenges('starter')}
+                />
+              ) : (
+                <EmptyStateCard
+                  title="No scavenger challenges yet"
+                  description="The host hasn't added challenges yet."
+                  ctaLabel="Back to room"
+                  onCta={() => navigate('/room/' + room.code)}
+                />
+              )}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {room.scavengerChallenges.map((ch) => {
+                const count = room.photos.filter((p) => p.challengeId === ch.id).length;
+                return (
+                  <article
+                    key={ch.id}
+                    className="flex min-w-0 flex-col justify-between rounded-3xl border border-[#14162B]/10 bg-white p-4 shadow-xs"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="rounded-full bg-[#EAB308]/20 px-4 py-1 text-xs font-extrabold text-[#854D0E]">
+                          +{ch.points} pts
+                        </span>
+                        <span className="text-xs font-semibold text-[#525870]">{count} snaps submitted</span>
+                      </div>
+                      <h2 className="mt-4 text-base font-extrabold text-[#14162B] [overflow-wrap:anywhere]">{ch.title}</h2>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => submitScavengerSnap(ch.id, ch.title)}
+                      className="mt-4 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#14162B] px-4 text-sm font-extrabold text-white hover:bg-[#23274A]"
+                    >
+                      <Camera className="h-4 w-4 text-[#F05A3B]" aria-hidden="true" />
+                      Submit Challenge Snap
+                    </button>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+
+          {canManageDecks && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void addScavengerChallenges('custom');
+              }}
+              className="space-y-4 rounded-3xl border border-[#14162B]/10 bg-white p-6 shadow-xs"
+              data-testid="scavenger-form"
+            >
+              <h2 className="text-base font-extrabold text-[#14162B]">Add a custom challenge</h2>
+              <div className="flex flex-col gap-4 sm:flex-row">
+                <label className="flex min-w-0 flex-1 flex-col gap-2 text-sm font-bold text-[#14162B]">
+                  Challenge
+                  <input
+                    type="text"
+                    required
+                    maxLength={120}
+                    value={challengeTitle}
+                    onChange={(e) => setChallengeTitle(e.target.value)}
+                    placeholder="e.g. Find someone wearing blue"
+                    className="min-h-[44px] w-full rounded-xl border border-[#14162B]/15 bg-[#FAF8F5] px-4 text-sm font-normal"
+                  />
+                </label>
+                <label className="flex flex-col gap-2 text-sm font-bold text-[#14162B] sm:w-32">
+                  Points
+                  <input
+                    type="number"
+                    required
+                    min={1}
+                    max={1000}
+                    step={1}
+                    value={challengePoints}
+                    onChange={(e) => setChallengePoints(e.target.value)}
+                    className="min-h-[44px] w-full rounded-xl border border-[#14162B]/15 bg-[#FAF8F5] px-4 text-sm font-normal"
+                  />
+                </label>
+              </div>
+              <button
+                type="submit"
+                disabled={savingChallenge}
+                className="inline-flex min-h-[48px] min-w-[44px] w-full items-center justify-center rounded-xl bg-[#14162B] px-4 text-sm font-extrabold text-white hover:bg-[#23274A] disabled:opacity-60 sm:w-auto"
               >
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="rounded-full bg-[#EAB308]/20 px-3 py-1 text-xs font-extrabold text-[#854D0E]">
-                      +{ch.points} pts
-                    </span>
-                    <span className="text-xs font-semibold text-[#525870]">{count} snaps submitted</span>
-                  </div>
-                  <h2 className="mt-3 text-base font-extrabold text-[#14162B] [overflow-wrap:anywhere]">{ch.title}</h2>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => submitScavengerSnap(ch.id, ch.title)}
-                  className="mt-4 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#14162B] px-4 text-xs font-extrabold text-white hover:bg-[#23274A]"
-                >
-                  <Camera className="h-4 w-4 text-[#F05A3B]" aria-hidden="true" />
-                  Submit Challenge Snap
-                </button>
-              </article>
-            );
-          })}
+                {savingChallenge ? 'Adding challenge...' : 'Add challenge'}
+              </button>
+            </form>
+          )}
         </div>
       )}
     </main>

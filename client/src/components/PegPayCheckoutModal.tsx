@@ -17,7 +17,7 @@ import {
   quoteSecondsRemaining,
   resetQuoteLock,
 } from '../utils/quoteCountdown';
-import { ApiError } from '../utils/api';
+import { ApiError, apiJson } from '../utils/api';
 import { CheckoutIdempotency } from '../utils/checkoutIdempotency';
 import { checkoutErrorCopy, checkoutSignInErrorCopy } from '../utils/checkoutErrors';
 import { requestWrite } from '../utils/writes';
@@ -32,6 +32,7 @@ interface Props {
 }
 
 type ModalQuoteStatus = 'loading' | 'ready' | 'error';
+type CheckoutAuthStatus = 'checking' | 'authenticated' | 'signed-out' | 'error';
 
 /**
  * High-trust Pi checkout screen:
@@ -46,7 +47,17 @@ type ModalQuoteStatus = 'loading' | 'ready' | 'error';
 export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: Props) {
   const [submitting, setSubmitting] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const [needsSignIn, setNeedsSignIn] = useState(false);
+  const [authStatus, setAuthStatus] = useState<CheckoutAuthStatus>('checking');
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authAttempt, setAuthAttempt] = useState(0);
+  const [authTier, setAuthTier] = useState(tier);
+  const resumeCheckoutAfterSignIn = useRef(false);
+  const authGeneration = useRef(0);
+  if (authTier !== tier) {
+    setAuthTier(tier);
+    setAuthStatus('checking');
+    setAuthError(null);
+  }
   const [signingIn, setSigningIn] = useState(false);
   const [signInFailed, setSignInFailed] = useState(false);
   const checkoutInFlight = useRef(false);
@@ -70,7 +81,6 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
     }
     let cancelled = false;
     setErr(null);
-    setNeedsSignIn(false);
     setSignInFailed(false);
     if (!tier) {
       setQuoteLockedAt(null);
@@ -118,6 +128,36 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sku, isFree, quoteAttempt, tier, checkoutKeys]);
 
+  useEffect(() => {
+    resumeCheckoutAfterSignIn.current = false;
+    if (!tier) return;
+    const generation = ++authGeneration.current;
+    apiJson<{ authenticated?: boolean; user?: unknown }>('/api/auth/me')
+      .then((res) => {
+        if (generation !== authGeneration.current) return;
+        if (res.authenticated === true && res.user) {
+          setAuthStatus('authenticated');
+        } else if (res.authenticated === false || res.authenticated === true) {
+          setAuthStatus('signed-out');
+        } else {
+          setAuthStatus('error');
+          setAuthError('The server returned an unexpected response.');
+        }
+      })
+      .catch((e: unknown) => {
+        if (generation !== authGeneration.current) return;
+        if (e instanceof ApiError && e.status === 401) {
+          setAuthStatus('signed-out');
+          return;
+        }
+        setAuthStatus('error');
+        setAuthError(e instanceof ApiError ? e.message : 'Check your connection and try again.');
+      });
+    return () => {
+      authGeneration.current += 1;
+    };
+  }, [tier, authAttempt]);
+
   const retryQuote = useCallback(() => setQuoteAttempt((n) => n + 1), []);
   // 1-tap Refresh quote: re-fetches GET /api/pegpay/quote?sku=... ; a successful load resets the 90s lock.
   const refreshQuote = retryQuote;
@@ -140,8 +180,9 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
   const quoteLoading = quoteStatus === 'loading' && !quote;
   const priceReady = Boolean(quote) && !quoteLoading;
 
-  async function handleConfirm() {
+  async function handleConfirm(justSignedIn = false) {
     if (!tier || !priceReady || checkoutInFlight.current) return;
+    if (authStatus !== 'authenticated' && !justSignedIn) return;
     if (
       !canPayWithQuote({
         priceReady,
@@ -169,7 +210,7 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
       });
       if (!result.ok) throw result.error;
       const res = result.data;
-      setNeedsSignIn(false);
+      setAuthStatus('authenticated');
       setSignInFailed(false);
       onSuccess(
         isFree
@@ -178,7 +219,12 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
       );
       onClose();
     } catch (e: unknown) {
-      setNeedsSignIn(e instanceof ApiError && (e.status === 401 || e.code === 'UNAUTHORIZED'));
+      if (e instanceof ApiError && (e.status === 401 || e.code === 'UNAUTHORIZED')) {
+        authGeneration.current += 1;
+        setAuthStatus('signed-out');
+        setAuthError(null);
+        resumeCheckoutAfterSignIn.current = true;
+      }
       setErr(checkoutErrorCopy(e));
     } finally {
       checkoutInFlight.current = false;
@@ -192,9 +238,15 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
     setSignInFailed(false);
     try {
       await signInWithPi();
-      setNeedsSignIn(false);
+      authGeneration.current += 1;
+      setAuthStatus('authenticated');
+      setAuthError(null);
       setErr(null);
-      await handleConfirm();
+      // Only continue automatically when the user already chose Pay before the session expired.
+      if (resumeCheckoutAfterSignIn.current) {
+        resumeCheckoutAfterSignIn.current = false;
+        await handleConfirm(true);
+      }
     } catch (e: unknown) {
       setSignInFailed(true);
       setErr(checkoutSignInErrorCopy(e));
@@ -390,43 +442,65 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
         </div>
 
         {err && (
-          <div role="alert" data-testid={needsSignIn ? 'checkout-sign-in-error' : 'checkout-error'} className="mt-3 rounded-2xl border border-[#B91C1C]/20 bg-[#FEF2F2] p-3.5 text-sm font-medium text-[#991B1B]">
+          <div role="alert" data-testid={authStatus === 'signed-out' ? 'checkout-sign-in-error' : 'checkout-error'} className="mt-4 rounded-2xl border border-[#B91C1C]/20 bg-[#FEF2F2] p-4 text-sm font-medium text-[#991B1B]">
             <p>{err}</p>
-            {!needsSignIn && (
-              <button
-                type="button"
-                onClick={retryCheckout}
-                disabled={submitting || signingIn}
-                className="mt-3 inline-flex min-h-[44px] min-w-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#B91C1C]/20 bg-white px-4 text-sm font-bold text-[#991B1B] disabled:opacity-60"
-              >
-                <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                Retry
-              </button>
-            )}
-            {needsSignIn && (
-              <button
-                type="button"
-                onClick={handleSignIn}
-                disabled={signingIn}
-                data-testid={signInFailed ? 'checkout-sign-in-retry' : 'checkout-sign-in'}
-                className="mt-3 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#14162B] px-4 text-sm font-bold text-white disabled:opacity-60"
-              >
-                {signInFailed && !signingIn && <RefreshCw className="h-4 w-4" aria-hidden="true" />}
-                {signingIn ? 'Opening Pi...' : signInFailed ? 'Retry' : 'Sign in with Pi'}
-              </button>
-            )}
+          </div>
+        )}
+
+        {authStatus === 'error' && (
+          <div role="alert" data-testid="checkout-auth-check-error" className="mt-4 rounded-2xl border border-[#B91C1C]/20 bg-[#FEF2F2] p-4 text-sm font-medium text-[#991B1B]">
+            <p>Could not check your sign-in. Your event data is safe. {authError}</p>
           </div>
         )}
 
         {/* Thumb-zone single primary CTA naming exact Pi amount + quiet Cancel */}
         <div className="mt-6 flex flex-col gap-2">
-          {/* Pay stays hidden until the user is signed in, so sign-in is the only primary action. */}
-          {!needsSignIn && (
+          {authStatus === 'checking' && (
+            <div className="skeleton-shimmer h-[52px] w-full rounded-2xl" aria-busy="true" aria-label="Checking your sign-in" data-testid="checkout-auth-checking" />
+          )}
+          {authStatus === 'error' && (
+            <button
+              type="button"
+              onClick={() => {
+                setAuthStatus('checking');
+                setAuthError(null);
+                setAuthAttempt((n) => n + 1);
+              }}
+              className="inline-flex min-h-[44px] min-w-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#B91C1C]/20 bg-white px-4 text-sm font-bold text-[#991B1B]"
+            >
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              Retry
+            </button>
+          )}
+          {authStatus === 'signed-out' && (
+            <button
+              type="button"
+              onClick={handleSignIn}
+              disabled={signingIn}
+              data-testid={signInFailed ? 'checkout-sign-in-retry' : 'checkout-sign-in'}
+              className="inline-flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-[#14162B] px-4 text-sm font-bold text-white disabled:opacity-60"
+            >
+              {signInFailed && !signingIn && <RefreshCw className="h-4 w-4" aria-hidden="true" />}
+              {signingIn ? 'Opening Pi...' : signInFailed ? 'Retry' : 'Sign in with Pi'}
+            </button>
+          )}
+          {authStatus === 'authenticated' && err && (
+            <button
+              type="button"
+              onClick={retryCheckout}
+              disabled={submitting || signingIn}
+              className="inline-flex min-h-[44px] min-w-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#B91C1C]/20 bg-white px-4 text-sm font-bold text-[#991B1B] disabled:opacity-60"
+            >
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              Retry
+            </button>
+          )}
+          {authStatus === 'authenticated' && (
           <button
             type="button"
             disabled={submitting || !priceReady || quoteExpired}
             aria-busy={quoteLoading || submitting}
-            onClick={handleConfirm}
+            onClick={() => void handleConfirm()}
             className="inline-flex min-h-[52px] w-full items-center justify-center rounded-2xl bg-[#F05A3B] px-5 py-3.5 text-base font-extrabold text-white shadow-md transition hover:bg-[#D94527] disabled:opacity-60"
           >
             {submitting

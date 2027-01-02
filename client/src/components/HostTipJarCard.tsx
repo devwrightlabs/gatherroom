@@ -69,7 +69,7 @@ export function HostTipJarCard({ roomCode, hostPiHandle, receipts, onUpdated, ca
   }
 
   return (
-    <section className="rounded-3xl border border-[#14162B]/10 bg-white p-5 shadow-xs">
+    <section className="min-w-0 rounded-3xl border border-[#14162B]/10 bg-white p-5 shadow-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
           <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#EAB308]/15 text-[#A16207]">
@@ -135,7 +135,7 @@ export function HostTipJarCard({ roomCode, hostPiHandle, receipts, onUpdated, ca
               key={r.id}
               className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#FAF8F5] px-3 py-2 text-xs"
             >
-              <div>
+              <div className="min-w-0 max-w-full [overflow-wrap:anywhere]">
                 <span className="font-bold text-[#14162B]">{r.guestName}</span>
                 {r.note && <span className="text-[#525870]"> — {r.note}</span>}
               </div>

@@ -245,8 +245,8 @@ export function KeepsakesPage({ onToast }: Props) {
                   <article key={ph.id} className="overflow-hidden rounded-2xl border border-[#14162B]/10 bg-[#FAF8F5]">
                     <img src={ph.dataUrl} alt={ph.caption} className="h-48 w-full object-cover" />
                     <div className="p-3.5">
-                      <p className="text-sm font-bold text-[#14162B]">{ph.caption}</p>
-                      <p className="text-xs text-[#525870]">{ph.guestName} • {ph.tableTag || 'Main Hall'}</p>
+                      <p className="text-sm font-bold text-[#14162B] [overflow-wrap:anywhere]">{ph.caption}</p>
+                      <p className="text-xs text-[#525870] [overflow-wrap:anywhere]">{ph.guestName} • {ph.tableTag || 'Main Hall'}</p>
                     </div>
                   </article>
                 ))}
