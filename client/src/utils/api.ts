@@ -230,11 +230,12 @@ export async function apiJson<T>(path: string, init?: ReadInit): Promise<T> {
 }
 
 /** Low-level write transport. Use requestWrite or WriteController from ./writes. */
-export async function apiWriteJson(path: string, body?: unknown): Promise<unknown> {
+export async function apiWriteJson(path: string, body?: unknown, idempotencyKey?: string): Promise<unknown> {
   const res = await fetch(
     path,
     apiRequestInit(path, {
       method: 'POST',
+      ...(idempotencyKey === undefined ? {} : { headers: { 'Idempotency-Key': idempotencyKey } }),
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     })
   );

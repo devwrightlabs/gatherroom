@@ -35,6 +35,7 @@ export interface WriteRequest<T extends object> {
   path: string;
   body?: unknown;
   prepareBody?: () => Promise<unknown>;
+  idempotencyKey?: string;
   expect: { [K in keyof T]?: KindOf<NonNullable<T[K]>> };
   validate?: (data: Record<string, unknown>) => boolean;
 }
@@ -47,7 +48,7 @@ function toError(error: unknown): Error {
 export async function requestWrite<T extends object>(request: WriteRequest<T>): Promise<RequestResult<T>> {
   try {
     const body = request.prepareBody ? await request.prepareBody() : request.body;
-    const data = await apiWriteJson(request.path, body);
+    const data = await apiWriteJson(request.path, body, request.idempotencyKey);
     if (!isRecord(data)) {
       throw new ApiError('The server returned an unexpected response.', 502, 'INVALID_RESPONSE');
     }
