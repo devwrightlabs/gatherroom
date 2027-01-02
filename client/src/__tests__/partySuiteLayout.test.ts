@@ -53,12 +53,12 @@ test('Party Suite user content wraps long words without clipping', () => {
 
   const player = elements.find((e) => e.children.some((c) => c.getText(source) === '{s.playerName}'));
   assert.ok(player);
-  const parent = player.parent.parent;
-  assert.ok(ts.isJsxElement(parent));
-  assert.ok(classes(parent).includes('min-w-0'));
-  const row = parent.parent.parent;
-  assert.ok(ts.isJsxElement(row));
-  assert.ok(classes(row).includes('min-w-0'));
+  const ancestors: ts.JsxElement[] = [];
+  for (let node: ts.Node = player.parent; node && ancestors.length < 2; node = node.parent) {
+    if (ts.isJsxElement(node)) ancestors.push(node);
+  }
+  assert.equal(ancestors.length, 2);
+  for (const ancestor of ancestors) assert.ok(classes(ancestor).includes('min-w-0'));
 
   const title = elements.find((e) => e.children.some((c) => c.getText(source) === "{activeDeck?.title || 'Live Trivia'}"));
   assert.ok(title);
