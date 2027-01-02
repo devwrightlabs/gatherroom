@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import { CheckCircle2, Gift, ShieldCheck } from 'lucide-react';
-import { apiJson, type TipReceiptItem } from '../utils/api';
+import type { TipReceiptItem } from '../utils/api';
+import { useWrites } from './WriteFeedback';
 
 interface Props {
   roomCode: string;
   hostPiHandle: string;
   receipts: TipReceiptItem[];
   onUpdated: (receipts: TipReceiptItem[]) => void;
-  onToast: (msg: string) => void;
 }
 
 /**
@@ -17,7 +17,8 @@ interface Props {
  * Renders a direct peer-to-peer payment-request card with the host's Pi username + QR code
  * + optional host-confirmed receipt log.
  */
-export function HostTipJarCard({ roomCode, hostPiHandle, receipts, onUpdated, onToast }: Props) {
+export function HostTipJarCard({ roomCode, hostPiHandle, receipts, onUpdated }: Props) {
+  const { write } = useWrites();
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [guestName, setGuestName] = useState('');
   const [note, setNote] = useState('');
@@ -36,33 +37,33 @@ export function HostTipJarCard({ roomCode, hostPiHandle, receipts, onUpdated, on
     e.preventDefault();
     setSaving(true);
     try {
-      const res = await apiJson<{ tipReceipts: TipReceiptItem[] }>('/api/rooms/' + roomCode + '/tips', {
-        method: 'POST',
-        body: JSON.stringify({ guestName: guestName.trim() || 'Generous Guest', note: note.trim() }),
+      await write<{ tipReceipts: TipReceiptItem[] }>({
+        key: roomCode + ':tip:create',
+        path: '/api/rooms/' + roomCode + '/tips',
+        body: { guestName: guestName.trim() || 'Generous Guest', note: note.trim() },
+        expect: { tipReceipts: 'array' },
+        failure: 'Could not log your direct gift note',
+        success: 'Logged direct gift note for ' + cleanHandle,
+        onSuccess: (res) => {
+          onUpdated(res.tipReceipts);
+          setNote('');
+        },
       });
-      onUpdated(res.tipReceipts);
-      setNote('');
-      onToast('Logged direct gift note for ' + cleanHandle);
     } finally {
       setSaving(false);
     }
   }
 
   async function confirmReceipt(id: string) {
-    const res = await apiJson<{ tipReceipts: TipReceiptItem[] }>('/api/rooms/' + roomCode + '/tips', {
-      method: 'POST',
-      body: JSON.stringify({ confirmReceiptId: id }),
+    await write<{ tipReceipts: TipReceiptItem[] }>({
+      key: roomCode + ':tip:confirm:' + id,
+      path: '/api/rooms/' + roomCode + '/tips',
+      body: { confirmReceiptId: id },
+      expect: { tipReceipts: 'array' },
+      failure: 'Could not confirm the direct gift receipt',
+      success: 'Confirmed direct gift receipt',
+      onSuccess: (res) => onUpdated(res.tipReceipts),
     });
-    try {
-      const res = await apiJson<{ tipReceipts: TipReceiptItem[] }>('/api/rooms/' + roomCode + '/tips', {
-        method: 'POST',
-        body: JSON.stringify({ confirmReceiptId: id }),
-      });
-      onUpdated(res.tipReceipts);
-      onToast('Confirmed direct gift receipt');
-    } catch {
-      onToast('Only the host or a co-host can confirm a gift receipt.');
-    }
   }
 
   return (

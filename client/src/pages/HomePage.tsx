@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useWrites } from '../components/WriteFeedback';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Camera,
@@ -54,7 +55,7 @@ const PILLARS = [
   },
 ];
 
-export function HomePage({ user, onSignedIn, onToast }: Props) {
+export function HomePage({ user, onSignedIn }: Props) {
   usePageMeta('GatherRoom — Live Event OS for Photos, Big-Screen TV, Trivia & Keepsakes', {
     description:
       'One zero-download QR code turns any wedding, birthday, church event, bar, or meetup into a live shared room.',
@@ -64,14 +65,18 @@ export function HomePage({ user, onSignedIn, onToast }: Props) {
   const [joinCode, setJoinCode] = useState('');
   const [signingIn, setSigningIn] = useState(false);
 
+  const { action } = useWrites();
+
   async function handlePiSignIn() {
     setSigningIn(true);
     try {
-      const res = await signInWithPi();
-      onSignedIn(res.user);
-      onToast('success', 'Signed in with Pi as @' + res.user.username);
-    } catch (e: any) {
-      onToast('error', String(e?.message || 'Pi sign-in unavailable outside Pi Browser'));
+      await action({
+        key: 'signin',
+        execute: signInWithPi,
+        failure: 'Could not sign in with Pi',
+        success: (res) => 'Signed in with Pi as @' + res.user.username,
+        onSuccess: (res) => onSignedIn(res.user),
+      });
     } finally {
       setSigningIn(false);
     }

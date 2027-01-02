@@ -12,16 +12,15 @@ import {
   PlayCircle,
   ShieldCheck,
 } from 'lucide-react';
-import { apiJson, rememberCohostTokenFromUrl, usePageMeta, type RoomData } from '../utils/api';
+import { apiJson, rememberCohostTokenFromUrl, usePageMeta, type ReactionItem, type RoomData } from '../utils/api';
 import { ErrorStateCard, LoadingSkeletonGrid } from '../components/StateViews';
-
-interface Props {
-  onToast: (kind: 'success' | 'error', text: string) => void;
-}
+import { useWrites } from '../components/WriteFeedback';
+import { PUBLIC_ORIGIN } from '../utils/site';
 
 const EMOJIS = ['🎉', '❤️', '🔥', '👏', '😂'];
 
-export function BigScreenPage({ onToast }: Props) {
+export function BigScreenPage() {
+  const { write } = useWrites();
   const { code } = useParams();
   const activeCode = (code || 'DEMO26').toUpperCase();
 
@@ -36,7 +35,7 @@ export function BigScreenPage({ onToast }: Props) {
   const [floating, setFloating] = useState<{ id: string; emoji: string; left: number }[]>([]);
 
   const joinUrl =
-    (typeof window !== 'undefined' ? window.location.origin : 'https://gatherroom.pages.dev') +
+    (typeof window !== 'undefined' ? window.location.origin : PUBLIC_ORIGIN) +
     '/room/' +
     activeCode;
 
@@ -77,35 +76,48 @@ export function BigScreenPage({ onToast }: Props) {
 
   async function toggleFreeze() {
     if (!room) return;
-    const res = await apiJson<{ room: RoomData }>('/api/rooms/' + room.code + '/command', {
-      method: 'POST',
-      body: JSON.stringify({ isFrozen: !room.isFrozen }),
+    const nextFrozen = !room.isFrozen;
+    await write<{ room: RoomData }>({
+      key: room.code + ':freeze',
+      path: '/api/rooms/' + room.code + '/command',
+      body: { isFrozen: nextFrozen },
+      expect: { room: 'object' },
+      failure: nextFrozen ? 'Could not freeze the screen' : 'Could not resume the screen',
+      success: (res) => (res.room.isFrozen ? 'Screen frozen!' : 'Screen resumed!'),
+      onSuccess: (res) => setRoom(res.room),
     });
-    setRoom(res.room);
-    onToast('success', res.room.isFrozen ? 'Screen frozen!' : 'Screen resumed!');
   }
 
   async function sendReaction(emoji: string) {
     if (!room) return;
-    const id = 'fl_' + Date.now() + Math.random();
-    setFloating((prev) => [...prev.slice(-10), { id, emoji, left: 15 + Math.random() * 70 }]);
-    setTimeout(() => {
-      setFloating((prev) => prev.filter((x) => x.id !== id));
-    }, 2600);
-    await apiJson('/api/rooms/' + room.code + '/reactions', {
-      method: 'POST',
-      body: JSON.stringify({ emoji, guestName: 'Big Screen' }),
-    }).catch(() => {});
+    await write<{ reaction: ReactionItem }>({
+      key: room.code + ':reaction:' + emoji,
+      path: '/api/rooms/' + room.code + '/reactions',
+      body: { emoji, guestName: 'Big Screen' },
+      expect: { reaction: 'object' },
+      failure: 'Could not send your reaction',
+      success: 'Sent your reaction!',
+      onSuccess: () => {
+        const id = 'fl_' + Date.now() + Math.random();
+        setFloating((prev) => [...prev.slice(-10), { id, emoji, left: 15 + Math.random() * 70 }]);
+        setTimeout(() => {
+          setFloating((prev) => prev.filter((x) => x.id !== id));
+        }, 2600);
+      },
+    });
   }
 
   async function moderate(photoId: string, status: 'approved' | 'hidden') {
     if (!room) return;
-    const res = await apiJson<{ room: RoomData }>(
-      '/api/rooms/' + room.code + '/photos/' + photoId + '/moderate',
-      { method: 'POST', body: JSON.stringify({ status }) }
-    );
-    setRoom(res.room);
-    onToast('success', status === 'approved' ? 'Photo approved live!' : 'Photo hidden.');
+    await write<{ room: RoomData }>({
+      key: room.code + ':moderate:' + photoId,
+      path: '/api/rooms/' + room.code + '/photos/' + photoId + '/moderate',
+      body: { status },
+      expect: { room: 'object' },
+      failure: status === 'approved' ? 'Could not approve the photo' : 'Could not hide the photo',
+      success: status === 'approved' ? 'Photo approved live!' : 'Photo hidden.',
+      onSuccess: (res) => setRoom(res.room),
+    });
   }
 
   return (

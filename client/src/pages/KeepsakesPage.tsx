@@ -19,12 +19,14 @@ import {
 import { buildStoreZip, dataUrlToBytes, type ZipEntryInput } from '../utils/zipBuilder';
 import { sanitizeGuestText } from '../utils/triviaTools';
 import { EmptyStateCard, ErrorStateCard, LoadingSkeletonGrid } from '../components/StateViews';
+import { useWrites } from '../components/WriteFeedback';
 
 interface Props {
   onToast: (kind: 'success' | 'error', text: string) => void;
 }
 
 export function KeepsakesPage({ onToast }: Props) {
+  const { write } = useWrites();
   const { code } = useParams();
   const activeCode = (code || 'DEMO26').toUpperCase();
 
@@ -111,23 +113,26 @@ export function KeepsakesPage({ onToast }: Props) {
     if (!room || !gbMessage.trim()) return;
     setSavingGb(true);
     try {
-      const res = await apiJson<{ guestbook: RoomData['guestbook'] }>(
-        '/api/rooms/' + room.code + '/guestbook',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            guestName: sanitizeGuestText(gbName || 'Warm Guest', 'Warm Guest'),
-            message: sanitizeGuestText(gbMessage, 'Wishing you all the joy!'),
-            audioDurationSec: audioSec,
-          }),
-        }
-      );
-      setRoom((prev) => (prev ? { ...prev, guestbook: res.guestbook } : prev));
-      setGbMessage('');
-      setAudioSec(0);
-      onToast('success', 'Signed the digital guestbook!');
-    } catch (err: any) {
-      onToast('error', String(err?.message || 'Could not save guestbook note'));
+      await write<{ guestbook: RoomData['guestbook'] }>({
+        key: room.code + ':guestbook',
+        path: '/api/rooms/' + room.code + '/guestbook',
+        body: {
+          guestName: sanitizeGuestText(gbName || 'Warm Guest', 'Warm Guest'),
+          message: sanitizeGuestText(gbMessage, 'Wishing you all the joy!'),
+          audioDurationSec: audioSec,
+        },
+        expect: { guestbook: 'array' },
+        failure: 'Could not save your guestbook note',
+        success: 'Signed the digital guestbook!',
+        onRetryStart: () => setSavingGb(true),
+        onSuccess: (res) => {
+          setSavingGb(false);
+          setRoom((prev) => (prev ? { ...prev, guestbook: res.guestbook } : prev));
+          setGbMessage((current) => (current === gbMessage ? '' : current));
+          setAudioSec(0);
+        },
+        onFailure: () => setSavingGb(false),
+      });
     } finally {
       setSavingGb(false);
     }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -20,6 +20,7 @@ import {
   triggerFileDownload,
   usePageMeta,
   type RoomData,
+  type TriviaDeckItem,
 } from '../utils/api';
 import {
   buildAboutUsQuiz,
@@ -31,6 +32,8 @@ import {
 import { renderPodiumPngDataUrl } from '../utils/podiumCard';
 import { canManageRoom, readDemoHostView, resolveRoomViewRole } from '../utils/roomRole';
 import { ErrorStateCard, LoadingSkeletonGrid } from '../components/StateViews';
+import { useWrites } from '../components/WriteFeedback';
+import { dataUrlToBytes } from '../utils/zipBuilder';
 
 interface Props {
   onToast: (kind: 'success' | 'error', text: string) => void;
@@ -41,6 +44,7 @@ type SuiteTab = 'trivia' | 'polls' | 'icebreakers' | 'raffle' | 'scavenger';
 const WHEEL_COLORS = ['#F05A3B', '#14162B', '#EAB308', '#10B981', '#6366F1', '#EC4899'];
 
 export function PartySuitePage({ onToast }: Props) {
+  const { write, action } = useWrites();
   const { code } = useParams();
   const activeCode = (code || 'DEMO26').toUpperCase();
 
@@ -58,6 +62,7 @@ export function PartySuitePage({ onToast }: Props) {
   const [qIdx, setQIdx] = useState(0);
   const [secondsLeft, setSecondsLeft] = useState(20);
   const [answered, setAnswered] = useState<number | null>(null);
+  const questionVersion = useRef(0);
 
   // Bulk Paste Deck Importer
   const [bulkText, setBulkText] = useState(
@@ -133,31 +138,56 @@ export function PartySuitePage({ onToast }: Props) {
   async function submitTriviaAnswer(optionIdx: number) {
     if (!room || !activeQuestion || answered !== null) return;
     setAnswered(optionIdx);
+    const version = questionVersion.current;
     const correct = optionIdx === activeQuestion.correctIndex;
     const earned = correct ? 500 + secondsLeft * 25 : 0;
     const cleanName = room.safeNamesOnly ? playerName : sanitizeGuestText(playerName, 'Friendly Guest');
-    try {
-      const res = await apiJson<{ triviaScores: RoomData['triviaScores'] }>(
-        '/api/rooms/' + room.code + '/trivia/score',
-        {
-          method: 'POST',
-          body: JSON.stringify({ playerName: cleanName, points: earned }),
-        }
-      );
-      setRoom((prev) => (prev ? { ...prev, triviaScores: res.triviaScores } : prev));
-      onToast(
-        correct ? 'success' : 'error',
-        correct ? 'Correct! +' + earned + ' pts!' : 'Close! Answer: ' + activeQuestion.options[activeQuestion.correctIndex]
-      );
-    } catch {
-      // keep local state
-    }
+    await write<{ triviaScores: RoomData['triviaScores'] }>({
+      key: room.code + ':trivia:score:' + version,
+      path: '/api/rooms/' + room.code + '/trivia/score',
+      body: { playerName: cleanName, points: earned },
+      expect: { triviaScores: 'array' },
+      failure: 'Could not save your trivia answer',
+      success: correct
+        ? 'Saved your answer. Correct! +' + earned + ' pts!'
+        : 'Saved your answer. Correct answer: ' + activeQuestion.options[activeQuestion.correctIndex],
+      onSuccess: (res) => {
+        setRoom((prev) => (prev ? { ...prev, triviaScores: res.triviaScores } : prev));
+        if (questionVersion.current === version) setAnswered(optionIdx);
+      },
+      onFailure: () => {
+        if (questionVersion.current === version) setAnswered(null);
+      },
+      onRetryStart: () => {
+        if (questionVersion.current === version) setAnswered(optionIdx);
+      },
+    });
   }
 
   function nextQuestion() {
+    questionVersion.current += 1;
     setQIdx((i) => i + 1);
     setAnswered(null);
     setSecondsLeft(20);
+  }
+
+  async function saveDeck(title: string, source: 'bulk_paste' | 'about_us', questions: TriviaDeckItem['questions'], failure: string, success: string) {
+    if (!room) return;
+    await write<{ triviaDecks: RoomData['triviaDecks'] }>({
+      key: room.code + ':trivia:deck',
+      path: '/api/rooms/' + room.code + '/trivia/deck',
+      body: { title, source, questions },
+      expect: { triviaDecks: 'array' },
+      failure,
+      success,
+      onSuccess: (res) => {
+        setRoom((prev) => (prev ? { ...prev, triviaDecks: res.triviaDecks } : prev));
+        questionVersion.current += 1;
+        setQIdx(0);
+        setAnswered(null);
+        setSecondsLeft(20);
+      },
+    });
   }
 
   async function saveBulkDeck() {
@@ -165,22 +195,13 @@ export function PartySuitePage({ onToast }: Props) {
       onToast('error', 'Add at least one valid "Question | Correct | Wrong 1 | Wrong 2" line.');
       return;
     }
-    try {
-      const res = await apiJson<{ triviaDecks: RoomData['triviaDecks'] }>(
-        '/api/rooms/' + room.code + '/trivia/deck',
-        {
-          method: 'POST',
-          body: JSON.stringify({ title: bulkTitle.trim() || 'Bulk Imported Deck', source: 'bulk_paste', questions: bulkPreview.questions }),
-        }
-      );
-      setRoom((prev) => (prev ? { ...prev, triviaDecks: res.triviaDecks } : prev));
-      setQIdx(0);
-      setAnswered(null);
-      setSecondsLeft(20);
-      onToast('success', 'Imported ' + bulkPreview.questions.length + '-question trivia deck!');
-    } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Only the room host or a co-host can add trivia decks.');
-    }
+    await saveDeck(
+      bulkTitle.trim() || 'Bulk Imported Deck',
+      'bulk_paste',
+      bulkPreview.questions,
+      'Could not import the trivia deck',
+      'Imported ' + bulkPreview.questions.length + '-question trivia deck!'
+    );
   }
 
   async function saveAboutUsDeck() {
@@ -190,47 +211,45 @@ export function PartySuitePage({ onToast }: Props) {
       onToast('error', 'Fill in at least one fun fact.');
       return;
     }
-    try {
-      const res = await apiJson<{ triviaDecks: RoomData['triviaDecks'] }>(
-        '/api/rooms/' + room.code + '/trivia/deck',
-        {
-          method: 'POST',
-          body: JSON.stringify({ title: 'About ' + aboutHost + ' (5-Fact Quiz)', source: 'about_us', questions: generated }),
-        }
-      );
-      setRoom((prev) => (prev ? { ...prev, triviaDecks: res.triviaDecks } : prev));
-      setQIdx(0);
-      setAnswered(null);
-      setSecondsLeft(20);
-      onToast('success', 'Generated ' + generated.length + '-question "About Us" quiz!');
-    } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Only the room host or a co-host can add trivia decks.');
-    }
+    await saveDeck(
+      'About ' + aboutHost + ' (5-Fact Quiz)',
+      'about_us',
+      generated,
+      'Could not generate the "About Us" quiz',
+      'Generated ' + generated.length + '-question "About Us" quiz!'
+    );
   }
 
   async function exportPodiumPng() {
     if (!room) return;
-    const joinUrl = window.location.origin + '/room/' + room.code;
-    const dataUrl = await renderPodiumPngDataUrl(
-      room.title,
-      room.code,
-      joinUrl,
-      room.triviaScores.slice(0, 3)
-    );
-    const resp = await fetch(dataUrl);
-    const blob = await resp.blob();
-    triggerFileDownload(blob, 'GatherRoom-' + room.code + '-Podium.png');
-    onToast('success', 'Downloaded PNG Podium Winner Card!');
+    await action({
+      key: room.code + ':podium',
+      failure: 'Could not download the podium winner card',
+      success: 'Downloaded PNG Podium Winner Card!',
+      execute: async () => {
+        const joinUrl = window.location.origin + '/room/' + room.code;
+        const dataUrl = await renderPodiumPngDataUrl(room.title, room.code, joinUrl, room.triviaScores.slice(0, 3));
+        const { bytes, ext } = dataUrlToBytes(dataUrl);
+        if (ext !== 'png') throw new Error('The podium image could not be created.');
+        const copy = new Uint8Array(bytes.length);
+        copy.set(bytes);
+        triggerFileDownload(new Blob([copy.buffer], { type: 'image/png' }), 'GatherRoom-' + room.code + '-Podium.png');
+      },
+      onSuccess: () => {},
+    });
   }
 
   async function votePoll(pollId: string, optionIndex: number) {
     if (!room) return;
-    const res = await apiJson<{ polls: RoomData['polls'] }>('/api/rooms/' + room.code + '/polls', {
-      method: 'POST',
-      body: JSON.stringify({ pollId, optionIndex }),
+    await write<{ polls: RoomData['polls'] }>({
+      key: room.code + ':poll:' + pollId,
+      path: '/api/rooms/' + room.code + '/polls',
+      body: { pollId, optionIndex },
+      expect: { polls: 'array' },
+      failure: 'Could not count your vote',
+      success: 'Vote counted!',
+      onSuccess: (res) => setRoom((prev) => (prev ? { ...prev, polls: res.polls } : prev)),
     });
-    setRoom((prev) => (prev ? { ...prev, polls: res.polls } : prev));
-    onToast('success', 'Vote counted!');
   }
 
   async function createPoll(e: React.FormEvent) {
@@ -241,23 +260,31 @@ export function PartySuitePage({ onToast }: Props) {
       onToast('error', 'Enter a question and at least 2 comma-separated options.');
       return;
     }
-    const res = await apiJson<{ polls: RoomData['polls'] }>('/api/rooms/' + room.code + '/polls', {
-      method: 'POST',
-      body: JSON.stringify({ question: newPollQ.trim(), options }),
+    await write<{ polls: RoomData['polls'] }>({
+      key: room.code + ':poll:create',
+      path: '/api/rooms/' + room.code + '/polls',
+      body: { question: newPollQ.trim(), options },
+      expect: { polls: 'array' },
+      failure: 'Could not launch the audience poll',
+      success: 'Launched live audience poll!',
+      onSuccess: (res) => {
+        setRoom((prev) => (prev ? { ...prev, polls: res.polls } : prev));
+        setNewPollQ((current) => (current === newPollQ ? '' : current));
+      },
     });
-    setRoom((prev) => (prev ? { ...prev, polls: res.polls } : prev));
-    setNewPollQ('');
-    onToast('success', 'Launched live audience poll!');
   }
 
   async function voteIcebreaker(icebreakerId: string, optionIndex: number) {
     if (!room) return;
-    const res = await apiJson<{ icebreakers: RoomData['icebreakers'] }>(
-      '/api/rooms/' + room.code + '/icebreakers',
-      { method: 'POST', body: JSON.stringify({ icebreakerId, optionIndex }) }
-    );
-    setRoom((prev) => (prev ? { ...prev, icebreakers: res.icebreakers } : prev));
-    onToast('success', 'Voted on icebreaker!');
+    await write<{ icebreakers: RoomData['icebreakers'] }>({
+      key: room.code + ':icebreaker:' + icebreakerId,
+      path: '/api/rooms/' + room.code + '/icebreakers',
+      body: { icebreakerId, optionIndex },
+      expect: { icebreakers: 'array' },
+      failure: 'Could not save your icebreaker vote',
+      success: 'Voted on icebreaker!',
+      onSuccess: (res) => setRoom((prev) => (prev ? { ...prev, icebreakers: res.icebreakers } : prev)),
+    });
   }
 
   async function spinWheel() {
@@ -266,42 +293,51 @@ export function PartySuitePage({ onToast }: Props) {
     const winnerIdx = Math.floor(Math.random() * eligibleGuests.length);
     const winner = eligibleGuests[winnerIdx];
     const sliceDeg = 360 / eligibleGuests.length;
+    const previousAngle = wheelAngle;
     const target = wheelAngle + 1080 + (360 - winnerIdx * sliceDeg);
     setWheelAngle(target);
 
-    setTimeout(async () => {
-      try {
-        const res = await apiJson<{ raffleDraws: RoomData['raffleDraws'] }>(
-          '/api/rooms/' + room.code + '/raffle',
-          {
-            method: 'POST',
-            body: JSON.stringify({
-              winnerName: winner.displayName,
-              prizeLabel: 'Door Prize Spin (Zero Entry Fee)',
-            }),
-          }
-        );
-        setRoom((prev) => (prev ? { ...prev, raffleDraws: res.raffleDraws } : prev));
-        onToast('success', 'Wheel landed on ' + winner.displayName + '!');
-      } finally {
-        setSpinning(false);
-      }
+    setTimeout(() => {
+      void write<{ raffleDraws: RoomData['raffleDraws'] }>({
+        key: room.code + ':raffle',
+        path: '/api/rooms/' + room.code + '/raffle',
+        body: {
+          winnerName: winner.displayName,
+          prizeLabel: 'Door Prize Spin (Zero Entry Fee)',
+        },
+        expect: { raffleDraws: 'array' },
+        failure: 'Could not save the raffle draw',
+        success: 'Drew raffle winner. Wheel landed on ' + winner.displayName + '!',
+        onRetryStart: () => setSpinning(true),
+        onSuccess: (res) => {
+          setRoom((prev) => (prev ? { ...prev, raffleDraws: res.raffleDraws } : prev));
+          setWheelAngle(target);
+          setSpinning(false);
+        },
+        onFailure: () => {
+          setWheelAngle(previousAngle);
+          setSpinning(false);
+        },
+      });
     }, 1500);
   }
 
   async function submitScavengerSnap(challengeId: string, challengeTitle: string) {
     if (!room) return;
-    const res = await apiJson<{ room: RoomData }>('/api/rooms/' + room.code + '/photos', {
-      method: 'POST',
-      body: JSON.stringify({
+    await write<{ room: RoomData }>({
+      key: room.code + ':scavenger:' + challengeId,
+      path: '/api/rooms/' + room.code + '/photos',
+      body: {
         guestName: playerName,
         caption: 'Scavenger Hunt: ' + challengeTitle,
         challengeId,
         tableTag: 'Scavenger Hunt',
-      }),
+      },
+      expect: { room: 'object' },
+      failure: 'Could not submit your scavenger hunt snap',
+      success: 'Submitted scavenger hunt snap for "' + challengeTitle + '"!',
+      onSuccess: (res) => setRoom(res.room),
     });
-    setRoom(res.room);
-    onToast('success', 'Submitted scavenger hunt snap for "' + challengeTitle + '"!');
   }
 
   return (
