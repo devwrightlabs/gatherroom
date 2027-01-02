@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Award, ShieldCheck, Trophy } from 'lucide-react';
 import { apiJson, usePageMeta, type LeagueData } from '../utils/api';
-import { ErrorStateCard, LoadingSkeletonGrid } from '../components/StateViews';
+import { EmptyStateCard, ErrorStateCard, LoadingSkeletonGrid } from '../components/StateViews';
 
 export function LeaguesPage() {
   usePageMeta('Recurring Club & Bar Trivia Leagues | GatherRoom', {
@@ -12,6 +12,7 @@ export function LeaguesPage() {
   const [leagues, setLeagues] = useState<LeagueData[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const navigate = useNavigate();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -47,7 +48,16 @@ export function LeaguesPage() {
       {loading && <LoadingSkeletonGrid count={2} />}
       {!loading && error && <ErrorStateCard message={error} onRetry={load} />}
 
-      {!loading && !error && (
+      {!loading && !error && leagues.length === 0 && (
+        <EmptyStateCard
+          title="No leagues yet"
+          description="Start a weekly trivia league room and your season standings will show up here."
+          ctaLabel="Start a Weekly Trivia League Room"
+          onCta={() => navigate('/host')}
+        />
+      )}
+
+      {!loading && !error && leagues.length > 0 && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           {leagues.map((lg) => (
             <section key={lg.id} className="rounded-3xl border border-[#14162B]/10 bg-white p-6 shadow-xs">

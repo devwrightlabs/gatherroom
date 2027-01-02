@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { CheckCircle2, Gift, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, Clock, Gift, ShieldCheck } from 'lucide-react';
 import type { TipReceiptItem } from '../utils/api';
 import { useWrites } from './WriteFeedback';
 
@@ -9,6 +9,8 @@ interface Props {
   hostPiHandle: string;
   receipts: TipReceiptItem[];
   onUpdated: (receipts: TipReceiptItem[]) => void;
+  /** Host, co-host or demo host view. Guests never see the host-only Confirm Receipt control. */
+  canManage: boolean;
 }
 
 /**
@@ -17,7 +19,7 @@ interface Props {
  * Renders a direct peer-to-peer payment-request card with the host's Pi username + QR code
  * + optional host-confirmed receipt log.
  */
-export function HostTipJarCard({ roomCode, hostPiHandle, receipts, onUpdated }: Props) {
+export function HostTipJarCard({ roomCode, hostPiHandle, receipts, onUpdated, canManage }: Props) {
   const { write } = useWrites();
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [guestName, setGuestName] = useState('');
@@ -142,7 +144,7 @@ export function HostTipJarCard({ roomCode, hostPiHandle, receipts, onUpdated }: 
                   <CheckCircle2 className="h-4 w-4 text-[#10B981]" aria-hidden="true" />
                   Host Confirmed
                 </span>
-              ) : (
+              ) : canManage ? (
                 <button
                   type="button"
                   onClick={() => confirmReceipt(r.id)}
@@ -150,6 +152,11 @@ export function HostTipJarCard({ roomCode, hostPiHandle, receipts, onUpdated }: 
                 >
                   Confirm Receipt
                 </button>
+              ) : (
+                <span className="inline-flex items-center gap-1 font-semibold text-[#525870]" data-testid="tip-awaiting-host">
+                  <Clock className="h-4 w-4" aria-hidden="true" />
+                  Awaiting host confirmation
+                </span>
               )}
             </div>
           ))}

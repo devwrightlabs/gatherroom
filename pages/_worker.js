@@ -486,6 +486,70 @@ function createSeededRoom(code) {
   };
 }
 
+/**
+ * Real rooms start empty: no guests, photos, reactions, schedule, trivia, scores,
+ * polls, icebreakers, raffle draws, guestbook wishes or tip receipts from the demo wedding.
+ */
+function createEmptyRoom(code) {
+  return {
+    ...createSeededRoom(code),
+    announcement: '',
+    guests: [],
+    photos: [],
+    reactions: [],
+    schedule: [],
+    triviaDecks: [],
+    triviaScores: [],
+    polls: [],
+    icebreakers: [],
+    raffleDraws: [],
+    scavengerChallenges: [],
+    guestbook: [],
+    tipReceipts: [],
+  };
+}
+
+/** Optional, clearly labeled sample content a host can opt into when creating a room. */
+function starterContent() {
+  return {
+    triviaDecks: [
+      {
+        id: 'deck_starter',
+        title: 'Starter Trivia (sample questions)',
+        source: 'starter',
+        questions: [
+          { id: 'starter_q1', prompt: 'Starter question: Which planet is known as the Red Planet?', options: ['Venus', 'Mars', 'Jupiter', 'Mercury'], correctIndex: 1 },
+          { id: 'starter_q2', prompt: 'Starter question: How many sides does a hexagon have?', options: ['5', '6', '7', '8'], correctIndex: 1 },
+          { id: 'starter_q3', prompt: 'Starter question: Which ocean is the largest?', options: ['Atlantic', 'Indian', 'Pacific', 'Arctic'], correctIndex: 2 },
+        ],
+      },
+    ],
+    polls: [
+      {
+        id: 'poll_starter',
+        question: 'Starter poll: Which song should play next?',
+        options: ['A throwback classic', 'A dance hit', 'A slow song', 'Something upbeat'],
+        votes: [0, 0, 0, 0],
+        isOpen: true,
+      },
+    ],
+    icebreakers: [
+      {
+        id: 'ice_starter',
+        kind: 'most_likely_to',
+        prompt: 'Starter icebreaker: Most likely to start the dance floor?',
+        options: ['The hosts', 'The best friends', 'The family table', 'The DJ'],
+        votes: [0, 0, 0, 0],
+      },
+    ],
+    scavengerChallenges: [
+      { id: 'sc_starter_1', title: 'Starter challenge: Snap a selfie with the hosts', points: 150 },
+      { id: 'sc_starter_2', title: 'Starter challenge: Capture the best dance move', points: 200 },
+      { id: 'sc_starter_3', title: 'Starter challenge: Group cheers with another table', points: 100 },
+    ],
+  };
+}
+
 const memRooms = new Map();
 memRooms.set('DEMO', createSeededRoom('DEMO'));
 memRooms.set('DEMO26', createSeededRoom('DEMO26'));
@@ -1166,9 +1230,11 @@ async function handleApiWithStore(req, url, env, fetchImpl, rooms) {
     let code = await generateUniqueRoomCode(rooms);
     const hostUsername = session.username;
     const hostPiHandle = ('@' + hostUsername.replace(/^@/, '')).slice(0, 40);
-    const base = createSeededRoom(code);
+    const base = createEmptyRoom(code);
+    const starter = body?.starterContent === true ? starterContent() : {};
     const room = {
       ...base,
+      ...starter,
       id: 'room_' + code.toLowerCase(),
       code,
       title,
@@ -1184,6 +1250,7 @@ async function handleApiWithStore(req, url, env, fetchImpl, rooms) {
       photoLimit: 50,
       retentionDays: 14,
       announcement: 'Welcome to ' + title + '! Scan the QR code to share photos and join live trivia.',
+      starterContent: body?.starterContent === true,
     };
     for (let i = 0; !(await rooms.insert(room)); i++) {
       if (i >= 10) return json({ error: 'Could not allocate a room code' }, 503);

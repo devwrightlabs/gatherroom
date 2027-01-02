@@ -208,15 +208,67 @@ function apiRequestInit(path: string, init?: RequestInit): RequestInit {
   };
 }
 
+export const SERVER_ERROR_MESSAGE = 'Something went wrong on our side. Please try again.';
+
+/**
+ * 4xx responses the GatherRoom API sends on purpose, keyed by its error code or text.
+ * Anything else (proxy pages, unknown codes, internal text) is replaced with our own copy.
+ */
+const SAFE_CLIENT_ERROR_COPY = new Map<string, string>([
+  ['UNAUTHORIZED', 'Please sign in with Pi to do that.'],
+  ['FORBIDDEN', 'Only the room host or a co-host can do this.'],
+  ['Sign in with Pi as the host, or use a co-host link.', 'Sign in with Pi as the host, or use a co-host link.'],
+  ['Sign in with Pi to create an event room.', 'Sign in with Pi to create an event room.'],
+  ['Sign in with Pi to check out.', 'Sign in with Pi to check out.'],
+  ['Room title is required', 'Enter an event title to create your room.'],
+  ['Room not found', 'We could not find that room. Check the room code and try again.'],
+  ['Unknown SKU', 'This pass is no longer available. Choose another pass.'],
+  ['UNKNOWN_SKU', 'This pass is no longer available. Choose another pass.'],
+  ['INVALID_IDEMPOTENCY_KEY', 'Checkout could not be started. Close this window and open the pass again.'],
+  ['IDEMPOTENCY_KEY_CONFLICT', 'This checkout belongs to a different pass. Close this window and open the pass again.'],
+  ['ROOM_BUSY', 'This room is getting a lot of updates right now. Please try again.'],
+  ['PHOTO_TOO_LARGE', 'This photo is too large. Please choose a smaller photo (up to about 750 KB after compression).'],
+  ['ROOM_STORAGE_FULL', 'This room is out of storage space.'],
+  ['DEMO_PRIVATE_UPLOAD_DISABLED', 'Private uploads are disabled in public demo rooms. Sign in with Pi to create your own private room.'],
+  ['Room is currently paused by the host', 'The host has paused this room for now. Please try again later.'],
+  ['Upload rate limit reached (25 photos per guest per hour)', 'You have reached the upload limit (25 photos per guest per hour). Please try again later.'],
+  ['Deck title and at least one question are required', 'Add a deck title and at least one question.'],
+  ['Poll not found', 'That poll is no longer available.'],
+  ['Poll requires a question and at least 2 options', 'Add a poll question and at least 2 options.'],
+  ['Icebreaker not found', 'That icebreaker is no longer available.'],
+  ['Message is required', 'Write a message before posting.'],
+  ['Receipt not found', 'That gift note is no longer available.'],
+  ['Photo not found', 'That photo is no longer available.'],
+  ['Media not found', 'That item is no longer available.'],
+  ['API route not found', 'That action is not available.'],
+  ['Pi-only authentication. Email/password login is not supported.', 'GatherRoom uses Pi sign-in only. Sign in with Pi to continue.'],
+  ['Missing Pi accessToken', 'Pi did not return a sign-in token. Sign in with Pi again.'],
+  ['Invalid Pi access token', 'Pi could not verify your sign-in. Sign in with Pi again.'],
+]);
+
+const CLIENT_ERROR_STATUS_COPY = new Map<number, string>([
+  [401, 'Please sign in with Pi to do that.'],
+  [403, 'You do not have permission to do that.'],
+  [404, 'We could not find what you asked for.'],
+  [409, 'That changed while you were working. Refresh and try again.'],
+  [413, 'That file is too large. Please choose a smaller one.'],
+  [423, 'The host has paused this room for now. Please try again later.'],
+  [429, 'Too many requests. Wait a moment and try again.'],
+]);
+
 function responseError(res: Response, data: unknown): ApiError {
   const record = typeof data === 'object' && data !== null ? (data as Record<string, unknown>) : {};
-  const message =
-    typeof record.message === 'string' && record.message
-      ? record.message
-      : typeof record.error === 'string' && record.error
-        ? record.error
-        : 'Request failed (HTTP ' + res.status + ')';
-  return new ApiError(message, res.status, typeof record.error === 'string' ? record.error : '');
+  const code = typeof record.error === 'string' ? record.error : '';
+  if (res.status >= 500) {
+    return new ApiError(SERVER_ERROR_MESSAGE, res.status, code);
+  }
+  const message = typeof record.message === 'string' ? record.message : '';
+  const safe =
+    (message && SAFE_CLIENT_ERROR_COPY.get(message)) ||
+    (code && SAFE_CLIENT_ERROR_COPY.get(code)) ||
+    CLIENT_ERROR_STATUS_COPY.get(res.status) ||
+    'That request could not be completed. Please check your details and try again.';
+  return new ApiError(safe, res.status, code);
 }
 
 type ReadInit = Omit<RequestInit, 'method'> & { method?: 'GET' | 'HEAD' };

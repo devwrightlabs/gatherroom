@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
   Award,
@@ -31,7 +31,7 @@ import {
 } from '../utils/triviaTools';
 import { renderPodiumPngDataUrl } from '../utils/podiumCard';
 import { canManageRoom, readDemoHostView, resolveRoomViewRole } from '../utils/roomRole';
-import { ErrorStateCard, LoadingSkeletonGrid } from '../components/StateViews';
+import { EmptyStateCard, ErrorStateCard, LoadingSkeletonGrid } from '../components/StateViews';
 import { useWrites } from '../components/WriteFeedback';
 import { dataUrlToBytes } from '../utils/zipBuilder';
 
@@ -46,6 +46,7 @@ const WHEEL_COLORS = ['#F05A3B', '#14162B', '#EAB308', '#10B981', '#6366F1', '#E
 export function PartySuitePage({ onToast }: Props) {
   const { write, action } = useWrites();
   const { code } = useParams();
+  const navigate = useNavigate();
   const activeCode = (code || 'DEMO26').toUpperCase();
 
   usePageMeta('Interactive Party Suite — Room ' + activeCode + ' | GatherRoom');
@@ -608,6 +609,22 @@ export function PartySuitePage({ onToast }: Props) {
       {!loading && !error && room && tab === 'polls' && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
           <div className="space-y-4">
+            {room.polls.length === 0 && (
+              <div data-testid="polls-empty">
+                <EmptyStateCard
+                  title="No live polls yet"
+                  description="Launch the first audience poll and guests can vote live from their phones."
+                  ctaLabel="Create a poll"
+                  onCta={() => {
+                    const input = document.getElementById('new-poll-question');
+                    if (input) {
+                      input.scrollIntoView({ block: 'center' });
+                      input.focus({ preventScroll: true });
+                    }
+                  }}
+                />
+              </div>
+            )}
             {room.polls.map((poll) => {
               const totalVotes = poll.votes.reduce((a, b) => a + b, 0);
               return (
@@ -646,6 +663,7 @@ export function PartySuitePage({ onToast }: Props) {
           <form onSubmit={createPoll} className="h-fit rounded-3xl border border-[#14162B]/10 bg-white p-6 shadow-xs">
             <h3 className="text-base font-extrabold text-[#14162B]">Launch a New Audience Poll</h3>
             <input
+              id="new-poll-question"
               type="text"
               value={newPollQ}
               onChange={(e) => setNewPollQ(e.target.value)}
@@ -673,6 +691,17 @@ export function PartySuitePage({ onToast }: Props) {
 
       {/* Icebreakers */}
       {!loading && !error && room && tab === 'icebreakers' && (
+        <>
+        {room.icebreakers.length === 0 && (
+          <div data-testid="icebreakers-empty">
+            <EmptyStateCard
+              title="No icebreakers yet"
+              description="Icebreaker rounds like Most Likely To and Who Said It will show up here once they are added."
+              ctaLabel="Play live trivia"
+              onCta={() => setTab('trivia')}
+            />
+          </div>
+        )}
         <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
           {room.icebreakers.map((ice) => {
             const total = ice.votes.reduce((a, b) => a + b, 0);
@@ -703,6 +732,7 @@ export function PartySuitePage({ onToast }: Props) {
             );
           })}
         </div>
+        </>
       )}
 
       {/* Live Raffle / Door-Prize Spin Wheel */}
@@ -773,6 +803,26 @@ export function PartySuitePage({ onToast }: Props) {
 
           <section className="min-w-0 rounded-3xl border border-[#14162B]/10 bg-white p-6 shadow-xs">
             <h3 className="text-base font-extrabold text-[#14162B]">Recent Door-Prize Winners</h3>
+            {room.raffleDraws.length === 0 && (
+              <div className="mt-4" data-testid="raffle-empty">
+                <EmptyStateCard
+                  title="No raffle winners yet"
+                  description={
+                    eligibleGuests.length === 0
+                      ? 'Winners appear here after the first door-prize spin. Guests join the wheel when they check in.'
+                      : 'Winners appear here after the first door-prize spin.'
+                  }
+                  ctaLabel={eligibleGuests.length === 0 ? 'Open the room to share the join code' : 'Spin the door-prize wheel'}
+                  onCta={() => {
+                    if (eligibleGuests.length === 0) {
+                      navigate('/room/' + room.code);
+                      return;
+                    }
+                    spinWheel();
+                  }}
+                />
+              </div>
+            )}
             <ul className="mt-4 space-y-3">
               {room.raffleDraws.map((d) => (
                 <li key={d.id} className="flex items-center justify-between gap-3 rounded-2xl bg-[#FAF8F5] px-4 py-3">

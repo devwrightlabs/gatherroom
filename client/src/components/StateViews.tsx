@@ -96,13 +96,13 @@ export function ToastBanner({
           (isSuccess ? 'bg-[#14162B] border border-[#10B981]/50' : 'bg-[#B91C1C]')
         }
       >
-        <div className="flex items-center gap-2.5">
+        <div className="flex min-w-0 items-center gap-2.5">
           {isSuccess ? (
             <CheckCircle2 className="h-5 w-5 shrink-0 text-[#10B981]" aria-hidden="true" />
           ) : (
             <AlertCircle className="h-5 w-5 shrink-0 text-white" aria-hidden="true" />
           )}
-          <span>{toast.text}</span>
+          <span className="min-w-0 [overflow-wrap:anywhere]">{toast.text}</span>
         </div>
         <button
           type="button"

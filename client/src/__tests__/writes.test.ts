@@ -117,7 +117,7 @@ test('repeated retry failure replaces the error and retry remains available', as
   await controller.getSnapshot()[0].retry();
   assert.equal(controller.getSnapshot().length, 1);
   assert.equal(controller.getSnapshot()[0].retrying, false);
-  assert.equal(controller.getSnapshot()[0].message, 'Unavailable');
+  assert.equal(controller.getSnapshot()[0].message, 'Something went wrong on our side. Please try again.');
   await controller.getSnapshot()[0].retry();
   assert.equal(calls.length, 3);
   assert.deepEqual(applied, ['true']);
