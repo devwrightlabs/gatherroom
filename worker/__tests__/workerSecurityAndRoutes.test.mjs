@@ -429,6 +429,22 @@ test('real rooms send guests only approved photos and zero guest session IDs acr
   });
   assert.equal(hideRes.status, 200);
 
+  // One approved photo so the guest view has visible content to check
+  const upApprovedRes = await call('/api/rooms/' + code + '/photos', {
+    method: 'POST',
+    body: { guestName: 'Cara', caption: 'Approved snap' },
+  });
+  assert.equal(upApprovedRes.status, 201);
+  const upApproved = await upApprovedRes.json();
+  assert.equal(
+    (await call('/api/rooms/' + code + '/photos/' + upApproved.photo.id + '/moderate', {
+      method: 'POST',
+      cookie: hostCookie,
+      body: { status: 'approved' },
+    })).status,
+    200
+  );
+
   // Record a trivia score with a guest session ID
   const scoreRes = await call('/api/rooms/' + code + '/trivia/score', {
     method: 'POST',
@@ -478,7 +494,7 @@ test('real rooms send guests only approved photos and zero guest session IDs acr
   assert.equal(heartHidden.status, 404);
   assert.equal((await heartHidden.text()).includes(hiddenSecretDataUrl), false);
 
-  const approvedPhoto = created.photos.find((p) => p.status === 'approved');
+  const approvedPhoto = upApproved.photo;
   assert.ok(approvedPhoto);
   const heartApproved = await call('/api/rooms/' + code + '/photos/' + approvedPhoto.id + '/heart', { method: 'POST' });
   assert.equal(heartApproved.status, 200);
@@ -738,7 +754,8 @@ test('guest views omit hostUid on demo and real rooms; host and co-host still re
 
 test('trivia scores are attributed to a server-signed guest session; a client-supplied sessionId cannot take over another score', async () => {
   const hostToken = await issueSessionToken(TEST_ENV, { uid: 'pi_host_trivia_signed', username: 'trivia_host' });
-  const room = await createRealRoom(hostToken, 'Signed Trivia Room');
+  // DEMO26 keeps the seeded guest g_1 score, which the spoofing checks below rely on.
+  const room = { code: 'DEMO26' };
   const path = '/api/rooms/' + room.code + '/trivia/score';
 
   // First score: server issues an HttpOnly signed guest cookie
@@ -771,7 +788,7 @@ test('trivia scores are attributed to a server-signed guest session; a client-su
   const hostAsGuest = await rawCall(path, { method: 'POST', body: { playerName: 'X', points: 1 }, headers: { cookie: 'gatherroom_guest=' + encodeURIComponent(hostToken) } });
   assert.match(hostAsGuest.headers.get('set-cookie') || '', /^gatherroom_guest=/);
 
-  const hostScores = (await (await call('/api/rooms/' + room.code, { cookie: hostToken })).json()).room.triviaScores;
+  const hostScores = (await (await rawCall('/api/rooms/' + room.code, { headers: { 'x-demo-host': '1' } })).json()).room.triviaScores;
   const seeded = hostScores.find((s) => s.sessionId === 'g_1');
   assert.equal(seeded.score, 3450, 'seeded guest g_1 score must be unchanged by spoofed sessionId');
   const mallory = hostScores.filter((s) => s.playerName === 'Mallory');

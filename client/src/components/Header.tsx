@@ -7,10 +7,10 @@ interface HeaderProps {
   onSignOut: () => void;
 }
 
-const NAV_LINKS = [
+const NAV_LINKS: { to: string; label: string; mobileLabel?: string }[] = [
   { to: '/', label: 'Home' },
   { to: '/host', label: 'Host Room' },
-  { to: '/room/DEMO26/play', label: 'Party Suite' },
+  { to: '/room/DEMO26/play', label: 'Party Suite', mobileLabel: 'Party' },
   { to: '/leagues', label: 'Leagues' },
   { to: '/pricing', label: 'Passes' },
 ];
@@ -96,12 +96,17 @@ export function Header({ user, onSignOut }: HeaderProps) {
               key={item.to}
               to={item.to}
               aria-current={active ? 'page' : undefined}
+              aria-label={item.mobileLabel ? item.label : undefined}
               className={
                 'flex min-h-[44px] items-center justify-center rounded-lg px-1 text-center text-xs font-bold transition ' +
                 (active ? 'bg-[#14162B] text-white' : 'text-[#525870] hover:text-[#14162B]')
               }
             >
-              {item.label}
+              {item.mobileLabel ? (
+                <span aria-hidden="true" className="whitespace-nowrap">{item.mobileLabel}</span>
+              ) : (
+                <span className="whitespace-nowrap">{item.label}</span>
+              )}
             </Link>
           );
         })}

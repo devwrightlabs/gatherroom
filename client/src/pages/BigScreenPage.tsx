@@ -128,10 +128,11 @@ export function BigScreenPage() {
           <div className="flex items-center gap-3">
             <Link
               to={'/room/' + activeCode}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-white/15 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/15"
+              aria-label="Back to Command Deck"
+              className="inline-flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-white/15 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/15"
             >
               <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-              Command Deck
+              Back
             </Link>
             <div>
               <h1 className="text-lg font-black text-white sm:text-xl">

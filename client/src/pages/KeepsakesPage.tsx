@@ -274,6 +274,7 @@ export function KeepsakesPage({ onToast }: Props) {
                 className="mt-4 min-h-[44px] w-full rounded-xl border border-[#14162B]/15 bg-[#FAF8F5] px-3.5 text-sm text-[#14162B]"
               />
               <textarea
+                id="guestbook-message"
                 rows={3}
                 required
                 value={gbMessage}
@@ -312,6 +313,22 @@ export function KeepsakesPage({ onToast }: Props) {
               <h2 className="text-lg font-extrabold text-[#14162B]">
                 Guestbook Wishes ({room.guestbook.length})
               </h2>
+              {room.guestbook.length === 0 && (
+                <div data-testid="guestbook-empty">
+                  <EmptyStateCard
+                    title="No guestbook wishes yet"
+                    description="Be the first to leave a written wish or a 30-second voice note for the hosts."
+                    ctaLabel="Write the first wish"
+                    onCta={() => {
+                      const input = document.getElementById('guestbook-message');
+                      if (input) {
+                        input.scrollIntoView({ block: 'center' });
+                        input.focus({ preventScroll: true });
+                      }
+                    }}
+                  />
+                </div>
+              )}
               {room.guestbook.map((entry) => (
                 <article
                   key={entry.id}
@@ -330,7 +347,7 @@ export function KeepsakesPage({ onToast }: Props) {
                   )}
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <p className="text-sm font-extrabold text-[#14162B]">{entry.guestName}</p>
+                      <p className="text-sm font-extrabold text-[#14162B] [overflow-wrap:anywhere]">{entry.guestName}</p>
                       {entry.audioDurationSec > 0 && (
                         <span className="inline-flex items-center gap-1 rounded-full bg-[#10B981]/15 px-2.5 py-0.5 text-xs font-bold text-[#065F46]">
                           <Mic className="h-3 w-3" aria-hidden="true" />
@@ -338,7 +355,7 @@ export function KeepsakesPage({ onToast }: Props) {
                         </span>
                       )}
                     </div>
-                    <p className="mt-1 text-sm leading-relaxed text-[#525870]">{entry.message}</p>
+                    <p className="mt-1 text-sm leading-relaxed text-[#525870] [overflow-wrap:anywhere]">{entry.message}</p>
                   </div>
                 </article>
               ))}

@@ -117,17 +117,18 @@ test('concurrent writes from two Worker instances are both kept (optimistic vers
     )
   );
   for (const res of uploads) assert.equal(res.status, 201);
+  const heartPhotoId = (await uploads[0].json()).photo.id;
 
   const hearts = await Promise.all(
-    Array.from({ length: 6 }, (_, i) => call(i % 2 ? a : b, '/api/rooms/' + room.code + '/photos/ph_1/heart', { method: 'POST', env }))
+    Array.from({ length: 6 }, (_, i) => call(i % 2 ? a : b, '/api/rooms/' + room.code + '/photos/' + heartPhotoId + '/heart', { method: 'POST', env }))
   );
   for (const res of hearts) assert.equal(res.status, 200);
 
   const stored = JSON.parse(sqlite.prepare('SELECT state_json FROM room_states WHERE code = ?').get(room.code).state_json);
   const concurrent = stored.photos.filter((p) => String(p.caption).startsWith('concurrent '));
   assert.equal(concurrent.length, 8, 'no concurrent photo upload is lost');
-  const seeded = stored.photos.find((p) => p.id === 'ph_1');
-  assert.equal(seeded.hearts, 24 + 6, 'no concurrent heart is lost (seeded ph_1 starts at 24)');
+  const hearted = stored.photos.find((p) => p.id === heartPhotoId);
+  assert.equal(hearted.hearts, 6, 'no concurrent heart is lost (a new photo starts at 0)');
 });
 
 test('D1 bound without the migration returns 503 instead of falling back to memory', async () => {

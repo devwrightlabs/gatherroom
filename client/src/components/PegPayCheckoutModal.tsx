@@ -48,6 +48,7 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
   const [err, setErr] = useState<string | null>(null);
   const [needsSignIn, setNeedsSignIn] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
+  const [signInFailed, setSignInFailed] = useState(false);
   const checkoutInFlight = useRef(false);
   const [checkoutKeys] = useState(() => new CheckoutIdempotency());
 
@@ -70,6 +71,7 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
     let cancelled = false;
     setErr(null);
     setNeedsSignIn(false);
+    setSignInFailed(false);
     if (!tier) {
       setQuoteLockedAt(null);
       return;
@@ -168,6 +170,7 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
       if (!result.ok) throw result.error;
       const res = result.data;
       setNeedsSignIn(false);
+      setSignInFailed(false);
       onSuccess(
         isFree
           ? 'Activated Free Room pass — ready to host!'
@@ -186,12 +189,14 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
   async function handleSignIn() {
     if (signingIn || checkoutInFlight.current) return;
     setSigningIn(true);
+    setSignInFailed(false);
     try {
       await signInWithPi();
       setNeedsSignIn(false);
       setErr(null);
       await handleConfirm();
     } catch (e: unknown) {
+      setSignInFailed(true);
       setErr(checkoutSignInErrorCopy(e));
     } finally {
       setSigningIn(false);
@@ -385,7 +390,7 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
         </div>
 
         {err && (
-          <div role="alert" className="mt-3 rounded-2xl border border-[#B91C1C]/20 bg-[#FEF2F2] p-3.5 text-sm font-medium text-[#991B1B]">
+          <div role="alert" data-testid={needsSignIn ? 'checkout-sign-in-error' : 'checkout-error'} className="mt-3 rounded-2xl border border-[#B91C1C]/20 bg-[#FEF2F2] p-3.5 text-sm font-medium text-[#991B1B]">
             <p>{err}</p>
             {!needsSignIn && (
               <button
@@ -403,9 +408,11 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
                 type="button"
                 onClick={handleSignIn}
                 disabled={signingIn}
-                className="mt-3 inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-[#14162B] px-4 text-sm font-bold text-white disabled:opacity-60"
+                data-testid={signInFailed ? 'checkout-sign-in-retry' : 'checkout-sign-in'}
+                className="mt-3 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#14162B] px-4 text-sm font-bold text-white disabled:opacity-60"
               >
-                {signingIn ? 'Opening Pi...' : 'Sign in with Pi'}
+                {signInFailed && !signingIn && <RefreshCw className="h-4 w-4" aria-hidden="true" />}
+                {signingIn ? 'Opening Pi...' : signInFailed ? 'Retry' : 'Sign in with Pi'}
               </button>
             )}
           </div>
@@ -413,6 +420,8 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
 
         {/* Thumb-zone single primary CTA naming exact Pi amount + quiet Cancel */}
         <div className="mt-6 flex flex-col gap-2">
+          {/* Pay stays hidden until the user is signed in, so sign-in is the only primary action. */}
+          {!needsSignIn && (
           <button
             type="button"
             disabled={submitting || !priceReady || quoteExpired}
@@ -432,6 +441,7 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
                     ? 'Quote expired — refresh to pay'
                   : 'Pay ' + formatPiAmount(quote.piTotal) + ' with Pi Wallet'}
           </button>
+          )}
           <button
             type="button"
             onClick={onClose}

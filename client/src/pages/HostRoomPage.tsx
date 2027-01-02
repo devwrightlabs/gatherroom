@@ -93,6 +93,7 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
   const [newHostName, setNewHostName] = useState('');
   const [newApproval, setNewApproval] = useState(true);
   const [newSafeNames, setNewSafeNames] = useState(true);
+  const [newStarterContent, setNewStarterContent] = useState(false);
   const [creating, setCreating] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const { write, action } = useWrites();
@@ -191,6 +192,7 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
           hostName: newHostName.trim() || 'event_host',
           approvalMode: newApproval,
           safeNamesOnly: newSafeNames,
+          starterContent: newStarterContent,
         },
         expect: { room: 'object' },
         failure: 'Could not create your room',
@@ -437,6 +439,23 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
                   className="h-5 w-5 accent-[#F05A3B]"
                 />
                 Venue / Kid-Safe Auto-Names
+              </label>
+              <label className="flex min-h-[44px] w-full cursor-pointer items-start gap-2 text-sm font-semibold text-[#14162B]">
+                <input
+                  type="checkbox"
+                  checked={newStarterContent}
+                  onChange={(e) => setNewStarterContent(e.target.checked)}
+                  aria-describedby="starter-content-help"
+                  data-testid="starter-content-opt-in"
+                  className="mt-0.5 h-5 w-5 shrink-0 accent-[#F05A3B]"
+                />
+                <span>
+                  Add optional starter content (sample trivia, poll, icebreaker and scavenger challenges)
+                  <span id="starter-content-help" className="mt-1 block text-xs font-normal text-[#525870]">
+                    Off by default. Your room starts empty, and starter items are labeled &quot;Starter&quot; so guests
+                    know they are samples you can replace.
+                  </span>
+                </span>
               </label>
             </div>
 
@@ -920,6 +939,11 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
                   Add to Calendar (.ics)
                 </button>
               </div>
+              {room.schedule.length === 0 && (
+                <p className="mt-4 rounded-2xl bg-[#FAF8F5] p-4 text-sm text-[#525870]" data-testid="schedule-empty">
+                  No schedule posted yet. Guests will see each item here once the host adds one.
+                </p>
+              )}
               <ol className="mt-4 space-y-3">
                 {room.schedule.map((item) => (
                   <li key={item.id} className="flex items-start gap-3 rounded-2xl bg-[#FAF8F5] p-3.5">
@@ -937,6 +961,7 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
 
             <HostTipJarCard
               roomCode={room.code}
+              canManage={canManage}
               hostPiHandle={room.hostPiHandle}
               receipts={room.tipReceipts}
               onUpdated={(tipReceipts) => setRoom((prev) => (prev ? { ...prev, tipReceipts } : prev))}
