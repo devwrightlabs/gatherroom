@@ -26,10 +26,10 @@ export function Header({ user, onSignOut }: HeaderProps) {
       >
         Skip to content
       </a>
-      <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3">
+      <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-4 py-3 sm:gap-3">
         <Link
           to="/"
-          className="inline-flex min-h-[44px] items-center gap-2.5 rounded-xl pr-2 text-[#14162B] focus:outline-2 focus:outline-[#F05A3B]"
+          className="inline-flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl sm:gap-2.5 sm:pr-2 text-[#14162B] focus:outline-2 focus:outline-[#F05A3B]"
         >
           <BrandMark size={36} />
           <div className="leading-tight">
@@ -59,16 +59,20 @@ export function Header({ user, onSignOut }: HeaderProps) {
           })}
         </nav>
 
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           {user ? (
-            <div className="flex items-center gap-2">
-              <span className="rounded-full bg-[#10B981]/15 px-3 py-1.5 text-xs font-bold text-[#065F46]">
+            <div className="flex min-w-0 items-center gap-2">
+              <span
+                data-testid="header-username"
+                title={'@' + user.username}
+                className="block min-w-0 max-w-[12rem] truncate rounded-full bg-[#10B981]/15 px-2 py-1.5 sm:px-3 text-xs font-bold text-[#065F46]"
+              >
                 @{user.username}
               </span>
               <button
                 type="button"
                 onClick={onSignOut}
-                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-[#14162B]/15 px-3 text-xs font-semibold text-[#14162B] hover:bg-[#14162B]/5"
+                className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center whitespace-nowrap rounded-xl border border-[#14162B]/15 px-2 sm:px-3 text-xs font-semibold text-[#14162B] hover:bg-[#14162B]/5"
               >
                 Sign out
               </button>

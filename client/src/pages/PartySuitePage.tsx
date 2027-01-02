@@ -33,6 +33,7 @@ import { renderPodiumPngDataUrl } from '../utils/podiumCard';
 import { canManageRoom, readDemoHostView, resolveRoomViewRole } from '../utils/roomRole';
 import { EmptyStateCard, ErrorStateCard, LoadingSkeletonGrid } from '../components/StateViews';
 import { useWrites } from '../components/WriteFeedback';
+import { ScavengerStarterAction } from '../components/ScavengerStarterAction';
 import { dataUrlToBytes } from '../utils/zipBuilder';
 
 interface Props {
@@ -962,6 +963,14 @@ export function PartySuitePage({ onToast }: Props) {
                 );
               })}
             </div>
+          )}
+
+          {canManageDecks && room.scavengerChallenges.length > 0 && (
+            <ScavengerStarterAction
+              challenges={room.scavengerChallenges}
+              saving={savingChallenge}
+              onAdd={() => void addScavengerChallenges('starter')}
+            />
           )}
 
           {canManageDecks && (
