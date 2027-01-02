@@ -18,6 +18,8 @@ import {
   resetQuoteLock,
 } from '../utils/quoteCountdown';
 import { ApiError } from '../utils/api';
+import { CheckoutIdempotency } from '../utils/checkoutIdempotency';
+import { checkoutErrorCopy, checkoutSignInErrorCopy } from '../utils/checkoutErrors';
 import { requestWrite } from '../utils/writes';
 import { signInWithPi } from '../utils/piSdk';
 
@@ -47,6 +49,7 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
   const [needsSignIn, setNeedsSignIn] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const checkoutInFlight = useRef(false);
+  const [checkoutKeys] = useState(() => new CheckoutIdempotency());
 
   const [quoteStatus, setQuoteStatus] = useState<ModalQuoteStatus>('loading');
   const [quote, setQuote] = useState<LiveQuote | null>(null);
@@ -60,7 +63,10 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
   const isFree = Boolean(tier && tier.usdCents <= 0);
 
   useEffect(() => {
-    if (!sku) return;
+    if (!sku) {
+      checkoutKeys.reset();
+      return;
+    }
     let cancelled = false;
     setErr(null);
     setNeedsSignIn(false);
@@ -69,6 +75,7 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
       return;
     }
     if (isFree) {
+      checkoutKeys.reset();
       const free: LiveQuote = { sku, piSubtotal: '0.00', piNetworkFee: '0.00', piTotal: '0.00', rateSource: 'pegpay' };
       setQuote(free);
       setQuoteBook({ origin: 'live', quotes: { [sku]: free }, fetchedAt: Date.now() });
@@ -90,6 +97,7 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
         setQuote(q);
         setQuoteBook({ origin: 'live', quotes: { [sku]: q }, fetchedAt: Date.now() });
         setQuoteStatus('ready');
+        checkoutKeys.reset();
         setQuoteLockedAt(resetQuoteLock(Date.now()));
         setNowMs(Date.now());
       })
@@ -106,7 +114,7 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
     };
     // initialBook is intentionally read only when the modal opens or retries.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sku, isFree, quoteAttempt, tier]);
+  }, [sku, isFree, quoteAttempt, tier, checkoutKeys]);
 
   const retryQuote = useCallback(() => setQuoteAttempt((n) => n + 1), []);
   // 1-tap Refresh quote: re-fetches GET /api/pegpay/quote?sku=... ; a successful load resets the 90s lock.
@@ -149,6 +157,7 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
       const result = await requestWrite<{ orderId: string; piTotal: string }>({
         path: '/api/pegpay/checkout',
         body: { sku: tier.sku },
+        idempotencyKey: checkoutKeys.keyFor(tier.sku, quoteLockedAt),
         expect: { orderId: 'string', piTotal: 'string' },
         validate: (data) =>
           typeof data.orderId === 'string' &&
@@ -166,20 +175,8 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
       );
       onClose();
     } catch (e: unknown) {
-      if (e instanceof ApiError && e.status === 401) {
-        setNeedsSignIn(true);
-        setErr('Sign in with Pi to continue checkout. Nothing was charged and your selection is saved.');
-      } else if (e instanceof ApiError && (e.status === 503 || e.code === 'BILLING_RAIL_UNAVAILABLE')) {
-        setNeedsSignIn(false);
-        setErr(
-          'Pi checkout is not available right now. Nothing was charged, and your selection and event data are safe. Please try again later.'
-        );
-      } else {
-        setErr(
-          'Could not confirm checkout. No Pi payment was opened, and your selection and event data are safe. ' +
-            (e instanceof ApiError ? e.message : 'Check your connection and try again.')
-        );
-      }
+      setNeedsSignIn(e instanceof ApiError && (e.status === 401 || e.code === 'UNAUTHORIZED'));
+      setErr(checkoutErrorCopy(e));
     } finally {
       checkoutInFlight.current = false;
       setSubmitting(false);
@@ -195,7 +192,7 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
       setErr(null);
       await handleConfirm();
     } catch (e: unknown) {
-      setErr((e instanceof Error && !(e instanceof TypeError) ? e.message : 'Pi sign-in did not complete.') + ' Nothing was charged.');
+      setErr(checkoutSignInErrorCopy(e));
     } finally {
       setSigningIn(false);
     }

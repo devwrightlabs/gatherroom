@@ -986,6 +986,111 @@ export async function handleApi(req, url, env, fetchImpl = fetch) {
   );
 }
 
+const CHECKOUT_IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
+const CHECKOUT_IDEMPOTENCY_MAX_ENTRIES = 1000;
+const checkoutRequests = new Map();
+
+async function checkoutOrderId(uid, key) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(['gatherroom-checkout-v1', uid, key])));
+  return 'pp_' + Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
+}
+
+function checkoutEdgeCache() {
+  const cache = typeof globalThis.caches !== 'undefined' ? globalThis.caches.default : null;
+  return cache && typeof cache.match === 'function' && typeof cache.put === 'function' ? cache : null;
+}
+
+function pruneCheckoutRequests(now) {
+  for (const [id, entry] of checkoutRequests) {
+    if (entry.expiresAt <= now && !entry.pending) checkoutRequests.delete(id);
+  }
+  while (checkoutRequests.size >= CHECKOUT_IDEMPOTENCY_MAX_ENTRIES) {
+    let removed = false;
+    for (const [id, entry] of checkoutRequests) {
+      if (!entry.pending) {
+        checkoutRequests.delete(id);
+        removed = true;
+        break;
+      }
+    }
+    if (!removed) return false;
+  }
+  return true;
+}
+
+async function idempotentCheckout(env, fetchImpl, session, item, key) {
+  const orderId = await checkoutOrderId(session.uid, key);
+  const cacheKey = new Request('https://checkout-idempotency.internal/' + orderId, { method: 'GET' });
+
+  let entry = checkoutRequests.get(orderId);
+  if (entry && entry.expiresAt <= Date.now() && !entry.pending) {
+    checkoutRequests.delete(orderId);
+    entry = undefined;
+  }
+  if (!entry) {
+    if (!pruneCheckoutRequests(Date.now())) {
+      return json({ error: 'CHECKOUT_UNAVAILABLE' }, 503);
+    }
+    entry = { sku: item.sku, expiresAt: Date.now() + CHECKOUT_IDEMPOTENCY_TTL_MS, pending: true, promise: null };
+    const current = entry;
+    current.promise = (async () => {
+      const cache = checkoutEdgeCache();
+      if (cache) {
+        try {
+          const cached = await cache.match(cacheKey);
+          if (cached) {
+            const saved = await cached.json();
+            if (saved && saved.order && saved.order.orderId === orderId && typeof saved.order.sku === 'string') {
+              current.sku = saved.order.sku;
+              return saved.order;
+            }
+          }
+        } catch (err) {
+          console.error('Checkout cache read failed:', err && err.name ? err.name : 'Error');
+        }
+      }
+
+      const quote = computePiQuote(item.usdCents, await fetchPegPayPiUsdRate(env, fetchImpl));
+      const order = {
+        orderId,
+        sku: item.sku,
+        name: item.name,
+        status: 'ready_for_pi_wallet',
+        ...quote,
+        attribution: 'Powered by PegPay',
+        custody: 'non-custodial',
+      };
+      if (cache) {
+        try {
+          await cache.put(
+            cacheKey,
+            new Response(JSON.stringify({ order }), {
+              headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=86400' },
+            })
+          );
+        } catch (err) {
+          console.error('Checkout cache write failed:', err && err.name ? err.name : 'Error');
+        }
+      }
+      return order;
+    })();
+    checkoutRequests.set(orderId, current);
+    current.promise.then(
+      () => { current.pending = false; },
+      () => {
+        current.pending = false;
+        if (checkoutRequests.get(orderId) === current) checkoutRequests.delete(orderId);
+      }
+    );
+  }
+
+  const order = await entry.promise;
+  if (order.sku !== item.sku) {
+    return json({ error: 'IDEMPOTENCY_KEY_CONFLICT' }, 409);
+  }
+  return json(order);
+}
+
 async function handleApiWithStore(req, url, env, fetchImpl, rooms) {
   const p = url.pathname;
   const m = req.method;
@@ -1152,7 +1257,23 @@ async function handleApiWithStore(req, url, env, fetchImpl, rooms) {
       );
     }
     const body = await readJsonBody(req);
+    const idempotencyKey = req.headers.get('idempotency-key');
+    if (idempotencyKey !== null && !/^[A-Za-z0-9_-]{8,128}$/.test(idempotencyKey)) {
+      return json({ error: 'INVALID_IDEMPOTENCY_KEY' }, 400);
+    }
+    // Authenticated retries return the original order even if the catalog has since changed.
     const item = PEGPAY_CATALOG.find((x) => x.sku === body?.sku);
+    if (idempotencyKey !== null) {
+      if (!item) {
+        const previousId = await checkoutOrderId(session.uid, idempotencyKey);
+        const previous = checkoutRequests.get(previousId);
+        if (previous && previous.expiresAt > Date.now()) {
+          return json({ error: 'IDEMPOTENCY_KEY_CONFLICT' }, 409);
+        }
+        return json({ error: 'UNKNOWN_SKU' }, 404);
+      }
+      return idempotentCheckout(env, fetchImpl, session, item, idempotencyKey);
+    }
     if (!item) return json({ error: 'Unknown SKU' }, 404);
     const quote = computePiQuote(item.usdCents, await fetchPegPayPiUsdRate(env, fetchImpl));
     return json({
@@ -1492,6 +1613,18 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     const pathname = url.pathname;
+
+    if (pathname === '/__internal' || pathname.startsWith('/__internal/')) {
+      return new Response(req.method === 'HEAD' ? null : 'Not found', {
+        status: 404,
+        headers: {
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'no-store',
+          'x-robots-tag': 'noindex, nofollow',
+        },
+      });
+    }
+
 
     if (pathname.startsWith('/api/') || pathname === '/api' || pathname === '/health' || pathname === '/healthz') {
       if (req.method === 'OPTIONS') return new Response(null, { status: 204 });
