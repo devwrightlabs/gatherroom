@@ -195,8 +195,8 @@ function demoHostHeaderFor(path: string): Record<string, string> {
   return isDemoRoomCode(code) && readDemoHostView(code) ? { 'x-demo-host': '1' } : {};
 }
 
-export async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
+function apiRequestInit(path: string, init?: RequestInit): RequestInit {
+  return {
     credentials: 'include',
     ...init,
     headers: {
@@ -205,16 +205,48 @@ export async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
       ...demoHostHeaderFor(path),
       ...(init?.headers || {}),
     },
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new ApiError(
-      data?.message || data?.error || 'Request failed (HTTP ' + res.status + ')',
-      res.status,
-      typeof data?.error === 'string' ? data.error : ''
-    );
-  }
+  };
+}
+
+function responseError(res: Response, data: unknown): ApiError {
+  const record = typeof data === 'object' && data !== null ? (data as Record<string, unknown>) : {};
+  const message =
+    typeof record.message === 'string' && record.message
+      ? record.message
+      : typeof record.error === 'string' && record.error
+        ? record.error
+        : 'Request failed (HTTP ' + res.status + ')';
+  return new ApiError(message, res.status, typeof record.error === 'string' ? record.error : '');
+}
+
+type ReadInit = Omit<RequestInit, 'method'> & { method?: 'GET' | 'HEAD' };
+
+/** Read-only API access. Writes must go through the shared write controller. */
+export async function apiJson<T>(path: string, init?: ReadInit): Promise<T> {
+  const res = await fetch(path, apiRequestInit(path, init));
+  const data: unknown = await res.json().catch(() => ({}));
+  if (!res.ok) throw responseError(res, data);
   return data as T;
+}
+
+/** Low-level write transport. Use requestWrite or WriteController from ./writes. */
+export async function apiWriteJson(path: string, body?: unknown): Promise<unknown> {
+  const res = await fetch(
+    path,
+    apiRequestInit(path, {
+      method: 'POST',
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    })
+  );
+  let data: unknown;
+  try {
+    data = await res.json();
+  } catch {
+    if (!res.ok) throw responseError(res, null);
+    throw new ApiError('The server returned an unexpected response.', res.status, 'INVALID_RESPONSE');
+  }
+  if (!res.ok) throw responseError(res, data);
+  return data;
 }
 
 export function buildScheduleIcs(roomTitle: string, items: ScheduleItem[]): string {

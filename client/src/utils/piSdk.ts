@@ -1,3 +1,4 @@
+import { isRecord, requestWrite } from './writes';
 export interface PiInitConfig {
   version: '2.0';
   sandbox?: true;
@@ -75,15 +76,17 @@ export async function signInWithPi(): Promise<{ user: PiUser; sessionToken: stri
   if (!accessToken || typeof accessToken !== 'string') {
     throw new Error('Pi Wallet did not return an access token.');
   }
-  const res = await fetch('/api/auth/pi', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    credentials: 'include',
-    body: JSON.stringify({ accessToken }),
+  const result = await requestWrite<{ user: PiUser; sessionToken: string }>({
+    path: '/api/auth/pi',
+    body: { accessToken },
+    expect: { user: 'object', sessionToken: 'string' },
+    validate: (data) =>
+      isRecord(data.user) &&
+      typeof data.user.uid === 'string' &&
+      typeof data.user.username === 'string' &&
+      typeof data.sessionToken === 'string' &&
+      data.sessionToken.length > 0,
   });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data?.error || 'Pi sign-in verification failed.');
-  }
-  return data;
+  if (!result.ok) throw result.error;
+  return result.data;
 }

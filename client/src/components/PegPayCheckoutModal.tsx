@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, Clock, RefreshCw, ShieldCheck, Sparkles, TimerOff } from 'lucide-react';
 import { type PegPayTier } from '../utils/pegpay';
 import {
@@ -17,7 +17,8 @@ import {
   quoteSecondsRemaining,
   resetQuoteLock,
 } from '../utils/quoteCountdown';
-import { ApiError, apiJson } from '../utils/api';
+import { ApiError } from '../utils/api';
+import { requestWrite } from '../utils/writes';
 import { signInWithPi } from '../utils/piSdk';
 
 interface Props {
@@ -45,6 +46,7 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
   const [err, setErr] = useState<string | null>(null);
   const [needsSignIn, setNeedsSignIn] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
+  const checkoutInFlight = useRef(false);
 
   const [quoteStatus, setQuoteStatus] = useState<ModalQuoteStatus>('loading');
   const [quote, setQuote] = useState<LiveQuote | null>(null);
@@ -129,7 +131,7 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
   const priceReady = Boolean(quote) && !quoteLoading;
 
   async function handleConfirm() {
-    if (!tier || !priceReady) return;
+    if (!tier || !priceReady || checkoutInFlight.current) return;
     if (
       !canPayWithQuote({
         priceReady,
@@ -140,13 +142,22 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
       })
     )
       return;
+    checkoutInFlight.current = true;
     setSubmitting(true);
     setErr(null);
     try {
-      const res = await apiJson<{ orderId: string; piTotal: string }>('/api/pegpay/checkout', {
-        method: 'POST',
-        body: JSON.stringify({ sku: tier.sku }),
+      const result = await requestWrite<{ orderId: string; piTotal: string }>({
+        path: '/api/pegpay/checkout',
+        body: { sku: tier.sku },
+        expect: { orderId: 'string', piTotal: 'string' },
+        validate: (data) =>
+          typeof data.orderId === 'string' &&
+          data.orderId.length > 0 &&
+          typeof data.piTotal === 'string' &&
+          /^[0-9]+(?:\.[0-9]+)?$/.test(data.piTotal),
       });
+      if (!result.ok) throw result.error;
+      const res = result.data;
       setNeedsSignIn(false);
       onSuccess(
         isFree
@@ -154,7 +165,7 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
           : 'Checkout ready in Pi Wallet for ' + formatPiAmount(res.piTotal) + ' (Order ' + res.orderId + ').'
       );
       onClose();
-    } catch (e: any) {
+    } catch (e: unknown) {
       if (e instanceof ApiError && e.status === 401) {
         setNeedsSignIn(true);
         setErr('Sign in with Pi to continue checkout. Nothing was charged and your selection is saved.');
@@ -164,25 +175,47 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
           'Pi checkout is not available right now. Nothing was charged, and your selection and event data are safe. Please try again later.'
         );
       } else {
-        setErr(String(e?.message || 'Could not prepare checkout. Nothing was charged — please try again.'));
+        setErr(
+          'Could not confirm checkout. No Pi payment was opened, and your selection and event data are safe. ' +
+            (e instanceof ApiError ? e.message : 'Check your connection and try again.')
+        );
       }
     } finally {
+      checkoutInFlight.current = false;
       setSubmitting(false);
     }
   }
 
   async function handleSignIn() {
+    if (signingIn || checkoutInFlight.current) return;
     setSigningIn(true);
     try {
       await signInWithPi();
       setNeedsSignIn(false);
       setErr(null);
       await handleConfirm();
-    } catch (e: any) {
-      setErr(String(e?.message || 'Pi sign-in did not complete. Nothing was charged.'));
+    } catch (e: unknown) {
+      setErr((e instanceof Error && !(e instanceof TypeError) ? e.message : 'Pi sign-in did not complete.') + ' Nothing was charged.');
     } finally {
       setSigningIn(false);
     }
+  }
+
+  function retryCheckout() {
+    if (submitting || signingIn) return;
+    const payable = canPayWithQuote({
+      priceReady,
+      isFree,
+      secondsRemaining: quoteSecondsRemaining(quoteLockedAt, Date.now()),
+      quoteStatus,
+      hasLock: quoteLockedAt != null,
+    });
+    // Never retry a payment request against an expired or unavailable quote.
+    if (!payable || quoteStatus !== 'ready') {
+      retryQuote();
+      return;
+    }
+    void handleConfirm();
   }
 
   return (
@@ -357,6 +390,17 @@ export function PegPayCheckoutModal({ tier, onClose, onSuccess, initialBook }: P
         {err && (
           <div role="alert" className="mt-3 rounded-2xl border border-[#B91C1C]/20 bg-[#FEF2F2] p-3.5 text-sm font-medium text-[#991B1B]">
             <p>{err}</p>
+            {!needsSignIn && (
+              <button
+                type="button"
+                onClick={retryCheckout}
+                disabled={submitting || signingIn}
+                className="mt-3 inline-flex min-h-[44px] min-w-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#B91C1C]/20 bg-white px-4 text-sm font-bold text-[#991B1B] disabled:opacity-60"
+              >
+                <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                Retry
+              </button>
+            )}
             {needsSignIn && (
               <button
                 type="button"

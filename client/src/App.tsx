@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
-import { ToastBanner } from './components/StateViews';
+import { WriteNotifications, WriteProvider } from './components/WriteFeedback';
+import { WriteController } from './utils/writes';
 import { HomePage } from './pages/HomePage';
 import { HostRoomPage } from './pages/HostRoomPage';
 import { BigScreenPage } from './pages/BigScreenPage';
@@ -25,6 +26,9 @@ export function App() {
       .catch(() => setUser(null));
   }, []);
 
+  const [writes] = useState(() => new WriteController((kind, text) => showToast(kind, text)));
+  const [sessionScope] = useState(() => ({ active: true }));
+
   function showToast(kind: 'success' | 'error', text: string) {
     setToast({ kind, text });
     window.setTimeout(() => {
@@ -33,13 +37,23 @@ export function App() {
   }
 
   async function handleSignOut() {
-    await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
-    setUser(null);
-    showToast('success', 'Signed out cleanly.');
+    await writes.write<{ ok: boolean }>(sessionScope, {
+      key: 'signout',
+      path: '/api/auth/logout',
+      expect: { ok: 'boolean' },
+      validate: (data) => data.ok === true,
+      failure: 'Could not sign you out',
+      success: 'Signed out cleanly.',
+      onSuccess: () => {
+        writes.reset();
+        setUser(null);
+      },
+    });
   }
 
   return (
     <BrowserRouter>
+      <WriteProvider controller={writes}>
       <div className="flex min-h-screen flex-col bg-[#FAF8F5] text-[#14162B]">
         <Header user={user} onSignOut={handleSignOut} />
         <div className="flex-1">
@@ -47,7 +61,7 @@ export function App() {
             <Route path="/" element={<HomePage user={user} onSignedIn={setUser} onToast={showToast} />} />
             <Route path="/host" element={<HostRoomPage user={user} onSignedIn={setUser} onToast={showToast} />} />
             <Route path="/room/:code" element={<HostRoomPage user={user} onSignedIn={setUser} onToast={showToast} />} />
-            <Route path="/room/:code/screen" element={<BigScreenPage onToast={showToast} />} />
+            <Route path="/room/:code/screen" element={<BigScreenPage />} />
             <Route path="/room/:code/play" element={<PartySuitePage onToast={showToast} />} />
             <Route path="/room/:code/keepsakes" element={<KeepsakesPage onToast={showToast} />} />
             <Route path="/leagues" element={<LeaguesPage />} />
@@ -56,8 +70,9 @@ export function App() {
           </Routes>
         </div>
         <Footer />
-        <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
+        <WriteNotifications controller={writes} toast={toast} onDismissToast={() => setToast(null)} />
       </div>
+      </WriteProvider>
     </BrowserRouter>
   );
 }

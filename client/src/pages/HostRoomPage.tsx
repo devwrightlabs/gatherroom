@@ -21,7 +21,6 @@ import {
   Vote,
 } from 'lucide-react';
 import {
-  ApiError,
   apiJson,
   buildScheduleIcs,
   rememberCohostTokenFromUrl,
@@ -43,6 +42,8 @@ import { GuestInfoCardEditor, GuestInfoCardView, useGuestCardFromHash } from '..
 import { compressPhotoFile } from '../utils/imageCompress';
 import { generateSafeAutoName, sanitizeGuestText } from '../utils/triviaTools';
 import { EmptyStateCard, ErrorStateCard, LoadingSkeletonGrid } from '../components/StateViews';
+import { useWrites } from '../components/WriteFeedback';
+import { PUBLIC_ORIGIN } from '../utils/site';
 import { HostTipJarCard } from '../components/HostTipJarCard';
 import { PiShareBanner } from '../components/PiShareBanner';
 import { signInWithPi, type PiUser } from '../utils/piSdk';
@@ -94,6 +95,7 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
   const [newSafeNames, setNewSafeNames] = useState(true);
   const [creating, setCreating] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
+  const { write, action } = useWrites();
   const [signInError, setSignInError] = useState<string | null>(null);
 
   // Guest photo upload form state
@@ -117,7 +119,7 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
   }
 
   const joinUrl =
-    (typeof window !== 'undefined' ? window.location.origin : 'https://gatherroom.pages.dev') +
+    (typeof window !== 'undefined' ? window.location.origin : PUBLIC_ORIGIN) +
     '/room/' +
     activeCode;
 
@@ -144,12 +146,23 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
     setSigningIn(true);
     setSignInError(null);
     try {
-      const res = await signInWithPi();
-      onSignedIn(res.user);
-      onToast('success', 'Signed in with Pi as @' + res.user.username);
-      loadRoom();
-    } catch (err: any) {
-      setSignInError(String(err?.message || 'Pi sign-in did not complete. Please try again.'));
+      await action({
+        key: 'signin',
+        execute: signInWithPi,
+        failure: 'Could not sign in with Pi',
+        success: (res) => 'Signed in with Pi as @' + res.user.username,
+        onRetryStart: () => setSigningIn(true),
+        onSuccess: (res) => {
+          setSigningIn(false);
+          setSignInError(null);
+          onSignedIn(res.user);
+          void loadRoom();
+        },
+        onFailure: (err) => {
+          setSigningIn(false);
+          setSignInError(err.message || 'Pi sign-in did not complete. Please try again.');
+        },
+      });
     } finally {
       setSigningIn(false);
     }
@@ -169,26 +182,27 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
     }
     setCreating(true);
     try {
-      const res = await apiJson<{ room: RoomData }>('/api/rooms', {
-        method: 'POST',
-        body: JSON.stringify({
+      await write<{ room: RoomData }>({
+        key: 'rooms:create',
+        path: '/api/rooms',
+        body: {
           title: newTitle.trim(),
           eventType: newEventType,
           hostName: newHostName.trim() || 'event_host',
           approvalMode: newApproval,
           safeNamesOnly: newSafeNames,
-        }),
+        },
+        expect: { room: 'object' },
+        failure: 'Could not create your room',
+        success: (res) => 'Created Room ' + res.room.code + '!',
+        onRetryStart: () => setCreating(true),
+        onSuccess: (res) => {
+          setCreating(false);
+          setNewTitle('');
+          navigate('/room/' + res.room.code);
+        },
+        onFailure: () => setCreating(false),
       });
-      setNewTitle('');
-      onToast('success', 'Created Room ' + res.room.code + '!');
-      navigate('/room/' + res.room.code);
-    } catch (err: any) {
-      onToast(
-        'error',
-        err instanceof ApiError && err.status === 401
-          ? 'Sign in with Pi to create your event room.'
-          : String(err?.message || 'Could not create room')
-      );
     } finally {
       setCreating(false);
     }
@@ -196,16 +210,15 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
 
   async function sendCommand(patch: Record<string, unknown>, toastMsg: string) {
     if (!room) return;
-    try {
-      const res = await apiJson<{ room: RoomData }>('/api/rooms/' + room.code + '/command', {
-        method: 'POST',
-        body: JSON.stringify(patch),
-      });
-      setRoom(res.room);
-      onToast('success', toastMsg);
-    } catch (err: any) {
-      onToast('error', String(err?.message || 'Command failed'));
-    }
+    await write<{ room: RoomData }>({
+      key: room.code + ':command:' + Object.keys(patch).sort().join(',') + (typeof patch.kickSessionId === 'string' ? ':' + patch.kickSessionId : ''),
+      path: '/api/rooms/' + room.code + '/command',
+      body: patch,
+      expect: { room: 'object' },
+      failure: 'Could not update the room',
+      success: toastMsg,
+      onSuccess: (res) => setRoom(res.room),
+    });
   }
 
   async function handlePhotoUpload(file?: File) {
@@ -214,34 +227,40 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
       onToast('error', 'Private photo uploads are disabled in public demo rooms. Use Sample Snap to test the wall.');
       return;
     }
+    const cleanName = room.safeNamesOnly
+      ? generateSafeAutoName(Date.now())
+      : sanitizeGuestText(guestName, 'Friendly Guest');
+    const cleanCaption = sanitizeGuestText(caption || 'Live moment from ' + tableTag, 'Live moment');
+    let compressedDataUrl: string | undefined;
     setUploading(true);
     try {
-      let dataUrl: string | undefined;
-      if (file) {
-        const compressed = await compressPhotoFile(file);
-        dataUrl = compressed.fullDataUrl;
-      }
-      const cleanName = room.safeNamesOnly
-        ? generateSafeAutoName(Date.now())
-        : sanitizeGuestText(guestName, 'Friendly Guest');
-      const cleanCaption = sanitizeGuestText(caption || 'Live moment from ' + tableTag, 'Live moment');
-      const res = await apiJson<{ room: RoomData }>('/api/rooms/' + room.code + '/photos', {
-        method: 'POST',
-        body: JSON.stringify({
-          guestName: cleanName,
-          caption: cleanCaption,
-          tableTag,
-          dataUrl,
-        }),
+      await write<{ room: RoomData }>({
+        key: room.code + ':photos:create',
+        path: '/api/rooms/' + room.code + '/photos',
+        prepareBody: async () => {
+          if (file && compressedDataUrl === undefined) {
+            const compressed = await compressPhotoFile(file);
+            compressedDataUrl = compressed.fullDataUrl;
+          }
+          return {
+            guestName: cleanName,
+            caption: cleanCaption,
+            tableTag,
+            dataUrl: compressedDataUrl,
+          };
+        },
+        dedupeKey: file ? undefined : JSON.stringify({ caption, guestName, tableTag, sample: true }),
+        expect: { room: 'object' },
+        failure: 'Could not upload the photo',
+        success: room.approvalMode ? 'Uploaded photo to Host Approval Queue!' : 'Posted photo live to wall!',
+        onRetryStart: () => setUploading(true),
+        onSuccess: (res) => {
+          setUploading(false);
+          setRoom(res.room);
+          setCaption((current) => (current === caption ? '' : current));
+        },
+        onFailure: () => setUploading(false),
       });
-      setRoom(res.room);
-      setCaption('');
-      onToast(
-        'success',
-        room.approvalMode ? 'Uploaded photo to Host Approval Queue!' : 'Posted photo live to wall!'
-      );
-    } catch (err: any) {
-      onToast('error', String(err?.message || 'Upload failed'));
     } finally {
       setUploading(false);
     }
@@ -249,16 +268,15 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
 
   async function moderatePhoto(photoId: string, status: 'approved' | 'hidden') {
     if (!room) return;
-    try {
-      const res = await apiJson<{ room: RoomData }>(
-        '/api/rooms/' + room.code + '/photos/' + photoId + '/moderate',
-        { method: 'POST', body: JSON.stringify({ status }) }
-      );
-      setRoom(res.room);
-      onToast('success', status === 'approved' ? 'Approved photo for projector!' : 'Hidden photo from wall.');
-    } catch (err: any) {
-      onToast('error', String(err?.message || 'Moderation failed'));
-    }
+    await write<{ room: RoomData }>({
+      key: room.code + ':moderate:' + photoId,
+      path: '/api/rooms/' + room.code + '/photos/' + photoId + '/moderate',
+      body: { status },
+      expect: { room: 'object' },
+      failure: status === 'approved' ? 'Could not approve the photo' : 'Could not hide the photo',
+      success: status === 'approved' ? 'Approved photo for projector!' : 'Hid photo from wall.',
+      onSuccess: (res) => setRoom(res.room),
+    });
   }
 
   function handleDownloadTableTentPdf() {
@@ -922,7 +940,6 @@ export function HostRoomPage({ user, onSignedIn, onToast }: Props) {
               hostPiHandle={room.hostPiHandle}
               receipts={room.tipReceipts}
               onUpdated={(tipReceipts) => setRoom((prev) => (prev ? { ...prev, tipReceipts } : prev))}
-              onToast={(msg) => onToast('success', msg)}
             />
           </div>
 

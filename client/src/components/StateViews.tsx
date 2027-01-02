@@ -88,7 +88,7 @@ export function ToastBanner({
     <div
       role="status"
       aria-live="polite"
-      className="fixed bottom-4 left-1/2 z-50 w-[calc(100%-32px)] max-w-md -translate-x-1/2"
+      className="pointer-events-auto w-full shrink-0"
     >
       <div
         className={
