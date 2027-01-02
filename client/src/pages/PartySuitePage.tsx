@@ -341,7 +341,7 @@ export function PartySuitePage({ onToast }: Props) {
   }
 
   return (
-    <main id="main" className="mx-auto max-w-6xl space-y-6 px-4 py-6 [overflow-wrap:anywhere] sm:py-8 [&_button]:[overflow-wrap:anywhere]">
+    <main id="main" className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:py-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <Link
@@ -414,7 +414,7 @@ export function PartySuitePage({ onToast }: Props) {
             {/* Live Trivia Card */}
             <section className="min-w-0 rounded-3xl bg-[#14162B] p-6 text-white shadow-lg">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="max-w-full rounded-full bg-[#F05A3B] px-3 py-1 text-xs font-extrabold">
+                <span className="max-w-full rounded-2xl bg-[#F05A3B] px-3 py-1 text-xs font-extrabold [overflow-wrap:anywhere]">
                   {activeDeck?.title || 'Live Trivia'}
                 </span>
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-bold text-[#FDE68A]">
@@ -425,7 +425,7 @@ export function PartySuitePage({ onToast }: Props) {
 
               {activeQuestion && (
                 <>
-                  <h2 className="mt-5 text-xl font-black leading-snug sm:text-2xl">
+                  <h2 className="mt-5 text-xl font-black leading-snug [overflow-wrap:anywhere] sm:text-2xl">
                     {activeQuestion.prompt}
                   </h2>
                   <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -439,7 +439,7 @@ export function PartySuitePage({ onToast }: Props) {
                           disabled={answered !== null}
                           onClick={() => submitTriviaAnswer(idx)}
                           className={
-                            'min-h-[52px] min-w-0 rounded-2xl border px-4 py-3 text-left text-sm font-bold transition ' +
+                            'min-h-[52px] min-w-0 rounded-2xl [overflow-wrap:anywhere] border px-4 py-3 text-left text-sm font-bold transition ' +
                             (isCorrect
                               ? 'border-[#10B981] bg-[#10B981] text-white'
                               : isPicked
@@ -503,8 +503,8 @@ export function PartySuitePage({ onToast }: Props) {
                         {idx + 1}
                       </span>
                       <div className="min-w-0">
-                        <p className="font-bold text-[#14162B]">{s.playerName}</p>
-                        <p className="text-xs text-[#525870]">{s.teamName}</p>
+                        <p className="font-bold text-[#14162B] [overflow-wrap:anywhere]">{s.playerName}</p>
+                        <p className="text-xs text-[#525870] [overflow-wrap:anywhere]">{s.teamName}</p>
                       </div>
                     </div>
                     <span className="shrink-0 font-black text-[#14162B]">{s.score.toLocaleString()} pts</span>
@@ -612,7 +612,7 @@ export function PartySuitePage({ onToast }: Props) {
               const totalVotes = poll.votes.reduce((a, b) => a + b, 0);
               return (
                 <section key={poll.id} className="rounded-3xl border border-[#14162B]/10 bg-white p-6 shadow-xs">
-                  <h2 className="text-lg font-extrabold text-[#14162B]">{poll.question}</h2>
+                  <h2 className="text-lg font-extrabold text-[#14162B] [overflow-wrap:anywhere]">{poll.question}</h2>
                   <p className="mt-1 text-xs text-[#525870]">{totalVotes} total votes • Tap an option to vote live</p>
                   <div className="mt-4 space-y-2.5">
                     {poll.options.map((opt, idx) => {
@@ -630,7 +630,7 @@ export function PartySuitePage({ onToast }: Props) {
                             style={{ width: pct + '%' }}
                             className="absolute inset-y-0 left-0 bg-[#F05A3B]/15 transition-all"
                           />
-                          <span className="relative z-10 min-w-0 py-2">{opt}</span>
+                          <span className="relative z-10 min-w-0 py-2 [overflow-wrap:anywhere]">{opt}</span>
                           <span className="relative z-10 shrink-0 text-xs font-extrabold text-[#F05A3B]">
                             {pct}% ({count})
                           </span>
@@ -681,7 +681,7 @@ export function PartySuitePage({ onToast }: Props) {
                 <span className="rounded-full bg-[#EAB308]/20 px-3 py-1 text-xs font-extrabold uppercase text-[#854D0E]">
                   {ice.kind === 'who_said_it' ? 'Who Said It?' : 'Most Likely To'}
                 </span>
-                <h2 className="mt-3 text-lg font-extrabold text-[#14162B]">{ice.prompt}</h2>
+                <h2 className="mt-3 text-lg font-extrabold text-[#14162B] [overflow-wrap:anywhere]">{ice.prompt}</h2>
                 <div className="mt-4 space-y-2">
                   {ice.options.map((opt, idx) => {
                     const v = ice.votes[idx] || 0;
@@ -693,7 +693,7 @@ export function PartySuitePage({ onToast }: Props) {
                         onClick={() => voteIcebreaker(ice.id, idx)}
                         className="flex min-h-[44px] w-full items-center justify-between gap-2 rounded-xl border border-[#14162B]/12 bg-[#FAF8F5] px-4 text-sm font-bold text-[#14162B] hover:border-[#F05A3B]"
                       >
-                        <span className="min-w-0 py-2">{opt}</span>
+                        <span className="min-w-0 py-2 [overflow-wrap:anywhere]">{opt}</span>
                         <span className="shrink-0 text-xs font-extrabold text-[#525870]">{pct}%</span>
                       </button>
                     );
@@ -777,8 +777,8 @@ export function PartySuitePage({ onToast }: Props) {
               {room.raffleDraws.map((d) => (
                 <li key={d.id} className="flex items-center justify-between gap-3 rounded-2xl bg-[#FAF8F5] px-4 py-3">
                   <div className="min-w-0">
-                    <p className="text-sm font-extrabold text-[#14162B]">{d.winnerName}</p>
-                    <p className="text-xs text-[#525870]">{d.prizeLabel}</p>
+                    <p className="text-sm font-extrabold text-[#14162B] [overflow-wrap:anywhere]">{d.winnerName}</p>
+                    <p className="text-xs text-[#525870] [overflow-wrap:anywhere]">{d.prizeLabel}</p>
                   </div>
                   <CheckCircle2 className="h-5 w-5 shrink-0 text-[#10B981]" aria-hidden="true" />
                 </li>
@@ -805,7 +805,7 @@ export function PartySuitePage({ onToast }: Props) {
                     </span>
                     <span className="text-xs font-semibold text-[#525870]">{count} snaps submitted</span>
                   </div>
-                  <h2 className="mt-3 text-base font-extrabold text-[#14162B]">{ch.title}</h2>
+                  <h2 className="mt-3 text-base font-extrabold text-[#14162B] [overflow-wrap:anywhere]">{ch.title}</h2>
                 </div>
                 <button
                   type="button"
