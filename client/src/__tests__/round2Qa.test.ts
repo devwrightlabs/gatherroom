@@ -57,3 +57,16 @@ test('Party Suite heading keeps its full name and the mobile back button has its
   assert.match(play, /<h1[^>]*>Interactive Party Suite<\/h1>/);
   assert.match(play, /flex w-full min-w-0 flex-col items-start gap-2 md:w-auto md:flex-row/);
 });
+
+test('long photo captions and gift notes wrap instead of widening mobile pages', () => {
+  const tips = src('components/HostTipJarCard.tsx');
+  const receipt = tips.split('\n').findIndex((line) => line.includes('{r.guestName}</span>'));
+  assert.ok(tips.split('\n')[receipt - 1].includes('[overflow-wrap:anywhere]'));
+  for (const page of ['HostRoomPage', 'KeepsakesPage', 'BigScreenPage']) {
+    const captions = src('pages/' + page + '.tsx').split('\n').filter((line) => line.includes('{ph.caption}</p>'));
+    assert.ok(captions.length > 0, page);
+    for (const line of captions) assert.ok(line.includes('[overflow-wrap:anywhere]'), page + ': ' + line);
+  }
+  const host = src('pages/HostRoomPage.tsx').split('\n');
+  assert.ok(host.some((line, i) => line.includes('<div className="min-w-0 flex-1">') && host[i + 1]?.includes('{ph.caption}')));
+});

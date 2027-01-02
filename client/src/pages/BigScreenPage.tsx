@@ -228,7 +228,7 @@ export function BigScreenPage() {
                   className="border-t border-white/10 bg-[#0F1120] p-4 sm:p-6"
                 >
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="min-w-0" data-testid="bigscreen-caption">
+                    <div className="min-w-0 [overflow-wrap:anywhere]" data-testid="bigscreen-caption">
                       <span className="inline-block rounded-full bg-[#10B981]/25 px-3 py-1 text-xs font-bold text-[#6EE7B7]">
                         Approved • {currentPhoto.tableTag || 'Main Hall'}
                       </span>
@@ -316,8 +316,8 @@ export function BigScreenPage() {
                   <div key={ph.id} className="overflow-hidden rounded-2xl border border-white/15 bg-[#0B0D18]">
                     <img src={ph.dataUrl} alt={ph.caption} className="h-36 w-full object-cover" />
                     <div className="p-3">
-                      <p className="text-sm font-bold text-white">{ph.caption}</p>
-                      <p className="text-xs text-white/65">{ph.guestName}</p>
+                      <p className="text-sm font-bold text-white [overflow-wrap:anywhere]">{ph.caption}</p>
+                      <p className="text-xs text-white/65 [overflow-wrap:anywhere]">{ph.guestName}</p>
                       <div className="mt-3 flex gap-2">
                         <button
                           type="button"
