@@ -95,7 +95,7 @@ test('QA 3: tip receipt confirmation is host-only; guests see Awaiting host conf
 
 test('QA 4: checkout hides Pay until signed in and offers Retry after a failed Pi sign-in', () => {
   const modal = src('components/PegPayCheckoutModal.tsx');
-  assert.match(modal, /\{!needsSignIn && \(\s*<button[\s\S]*?handleConfirm/);
+  assert.match(modal, /\{authStatus === 'authenticated' && \(\s*<button[\s\S]*?handleConfirm/);
   assert.match(modal, /setSignInFailed\(true\);\s*setErr\(checkoutSignInErrorCopy\(e\)\)/);
   assert.match(modal, /signInFailed \? 'Retry' : 'Sign in with Pi'/);
 });
@@ -114,7 +114,11 @@ test('QA 5: empty lists render EmptyStateCard with one CTA', () => {
   assert.match(play, /room\.polls\.length === 0 && \(/);
   assert.match(play, /room\.icebreakers\.length === 0 && \(/);
   assert.match(play, /room\.raffleDraws\.length === 0 && \(/);
-  assert.equal((play.match(/<EmptyStateCard/g) || []).length, 3);
+  assert.equal((play.match(/<EmptyStateCard/g) || []).length, 7);
+  for (const id of ['polls-empty', 'icebreakers-empty', 'raffle-empty']) {
+    const section = play.slice(play.indexOf('data-testid="' + id + '"')).split('</div>')[0];
+    assert.equal((section.match(/<EmptyStateCard/g) || []).length, 1, id);
+  }
   const keepsakes = src('pages/KeepsakesPage.tsx');
   assert.match(keepsakes, /room\.guestbook\.length === 0 && \(/);
 });

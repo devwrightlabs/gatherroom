@@ -1577,6 +1577,57 @@ async function handleRoomRequest(req, env, seg, m, code, room) {
       return json({ icebreaker: item, icebreakers: room.icebreakers });
     }
 
+    if (seg[3] === 'scavenger' && seg.length === 4 && m === 'POST') {
+      const body = await readJsonBody(req);
+      const auth = await authorizeHostAction(req, env, room, body);
+      if (!auth.ok) return auth.response;
+      const invalid = () =>
+        json(
+          {
+            error: 'INVALID_SCAVENGER_CHALLENGE',
+            message: 'Enter a challenge of 1 to 120 characters and whole points from 1 to 1000.',
+          },
+          400
+        );
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return invalid();
+
+      const existing = Array.isArray(room.scavengerChallenges) ? room.scavengerChallenges : [];
+      let additions;
+      if (body.mode === 'starter') {
+        if (body.challenges !== undefined) return invalid();
+        // Repeated taps or retries must not duplicate the starter set.
+        additions = starterContent().scavengerChallenges.filter((ch) => !existing.some((e) => e.id === ch.id));
+      } else if (body.mode === 'custom') {
+        if (!Array.isArray(body.challenges) || body.challenges.length < 1 || body.challenges.length > 10) {
+          return invalid();
+        }
+        additions = [];
+        for (const ch of body.challenges) {
+          if (!ch || typeof ch !== 'object' || Array.isArray(ch) || typeof ch.title !== 'string') return invalid();
+          const title = ch.title.trim();
+          const points = ch.points === undefined ? 100 : ch.points;
+          if (!title || title.length > 120 || /[\u0000-\u001f\u007f]/.test(title)) return invalid();
+          if (!Number.isInteger(points) || points < 1 || points > 1000) return invalid();
+          additions.push({ id: 'sc_' + crypto.randomUUID(), title, points });
+        }
+      } else {
+        return invalid();
+      }
+
+      if (existing.length + additions.length > 30) {
+        return json(
+          { error: 'SCAVENGER_LIMIT', message: 'This room already has the maximum of 30 scavenger challenges.' },
+          409
+        );
+      }
+      const next = [...existing, ...additions];
+      if (roomWouldExceedStorage({ ...room, scavengerChallenges: next })) {
+        return roomStorageFull('This room is out of storage space.');
+      }
+      room.scavengerChallenges = next;
+      return json({ scavengerChallenges: room.scavengerChallenges }, 201);
+    }
+
     if (seg[3] === 'raffle' && m === 'POST') {
       const body = await readJsonBody(req);
       const auth = await authorizeHostAction(req, env, room, body);
