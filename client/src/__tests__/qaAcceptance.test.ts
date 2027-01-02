@@ -127,7 +127,9 @@ test('QA 6: mobile nav and big-screen back link stay on one line at 375px', () =
   const header = src('components/Header.tsx');
   assert.match(header, /mobileLabel: 'Party'/);
   assert.match(header, /whitespace-nowrap/);
-  assert.doesNotMatch(header, /truncate|text-overflow|overflow-hidden/);
+  // Only the username may be truncated; navigation labels and action buttons must stay intact.
+  const withoutUsername = header.replace(/<span\s+data-testid="header-username"[\s\S]*?<\/span>/, '');
+  assert.doesNotMatch(withoutUsername, /truncate|text-overflow|overflow-hidden/);
   const screen = src('pages/BigScreenPage.tsx');
   assert.match(screen, /aria-label="Back to Command Deck"/);
   assert.match(screen, /whitespace-nowrap[\s\S]{0,200}Back\n/);

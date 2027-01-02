@@ -238,6 +238,7 @@ const SAFE_CLIENT_ERROR_COPY = new Map<string, string>([
   ['Icebreaker not found', 'That icebreaker is no longer available.'],
   ['Message is required', 'Write a message before posting.'],
   ['INVALID_SCAVENGER_CHALLENGE', 'Enter a challenge of 1 to 120 characters and whole points from 1 to 1000.'],
+  ['SCAVENGER_DUPLICATE', 'This challenge is already in the scavenger hunt. Enter a different challenge.'],
   ['SCAVENGER_LIMIT', 'This room already has the maximum of 30 scavenger challenges.'],
   ['Receipt not found', 'That gift note is no longer available.'],
   ['Photo not found', 'That photo is no longer available.'],

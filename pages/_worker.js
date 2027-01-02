@@ -550,6 +550,15 @@ function starterContent() {
   };
 }
 
+function normalizeScavengerTitle(title) {
+  return String(title ?? '')
+    .trim()
+    .replace(/\s+/gu, ' ')
+    .toLowerCase()
+    .replace(/ß/g, 'ss')
+    .replace(/ς/g, 'σ');
+}
+
 const memRooms = new Map();
 memRooms.set('DEMO', createSeededRoom('DEMO'));
 memRooms.set('DEMO26', createSeededRoom('DEMO26'));
@@ -1596,7 +1605,16 @@ async function handleRoomRequest(req, env, seg, m, code, room) {
       if (body.mode === 'starter') {
         if (body.challenges !== undefined) return invalid();
         // Repeated taps or retries must not duplicate the starter set.
-        additions = starterContent().scavengerChallenges.filter((ch) => !existing.some((e) => e.id === ch.id));
+        const seenIds = new Set(existing.map((e) => e.id));
+        const seenTitles = new Set(existing.map((e) => normalizeScavengerTitle(e.title)));
+        additions = [];
+        for (const ch of starterContent().scavengerChallenges) {
+          const normalized = normalizeScavengerTitle(ch.title);
+          if (seenIds.has(ch.id) || seenTitles.has(normalized)) continue;
+          additions.push(ch);
+          seenIds.add(ch.id);
+          seenTitles.add(normalized);
+        }
       } else if (body.mode === 'custom') {
         if (!Array.isArray(body.challenges) || body.challenges.length < 1 || body.challenges.length > 10) {
           return invalid();
@@ -1612,6 +1630,23 @@ async function handleRoomRequest(req, env, seg, m, code, room) {
         }
       } else {
         return invalid();
+      }
+
+      if (body.mode === 'custom') {
+        const seen = new Set(existing.map((e) => normalizeScavengerTitle(e.title)));
+        for (const ch of additions) {
+          const normalized = normalizeScavengerTitle(ch.title);
+          if (seen.has(normalized)) {
+            return json(
+              {
+                error: 'SCAVENGER_DUPLICATE',
+                message: 'This challenge is already in the scavenger hunt. Enter a different challenge.',
+              },
+              409
+            );
+          }
+          seen.add(normalized);
+        }
       }
 
       if (existing.length + additions.length > 30) {
