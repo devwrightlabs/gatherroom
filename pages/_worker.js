@@ -1018,9 +1018,9 @@ function pruneCheckoutRequests(now) {
   return true;
 }
 
-async function idempotentCheckout(req, env, fetchImpl, session, item, key) {
+async function idempotentCheckout(env, fetchImpl, session, item, key) {
   const orderId = await checkoutOrderId(session.uid, key);
-  const cacheKey = new Request(new URL('/__internal/checkout-idempotency/' + orderId, req.url).toString(), { method: 'GET' });
+  const cacheKey = new Request('https://checkout-idempotency.internal/' + orderId, { method: 'GET' });
 
   let entry = checkoutRequests.get(orderId);
   if (entry && entry.expiresAt <= Date.now() && !entry.pending) {
@@ -1272,7 +1272,7 @@ async function handleApiWithStore(req, url, env, fetchImpl, rooms) {
         }
         return json({ error: 'UNKNOWN_SKU' }, 404);
       }
-      return idempotentCheckout(req, env, fetchImpl, session, item, idempotencyKey);
+      return idempotentCheckout(env, fetchImpl, session, item, idempotencyKey);
     }
     if (!item) return json({ error: 'Unknown SKU' }, 404);
     const quote = computePiQuote(item.usdCents, await fetchPegPayPiUsdRate(env, fetchImpl));
@@ -1613,6 +1613,18 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     const pathname = url.pathname;
+
+    if (pathname === '/__internal' || pathname.startsWith('/__internal/')) {
+      return new Response(req.method === 'HEAD' ? null : 'Not found', {
+        status: 404,
+        headers: {
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'no-store',
+          'x-robots-tag': 'noindex, nofollow',
+        },
+      });
+    }
+
 
     if (pathname.startsWith('/api/') || pathname === '/api' || pathname === '/health' || pathname === '/healthz') {
       if (req.method === 'OPTIONS') return new Response(null, { status: 204 });

@@ -1,7 +1,7 @@
 import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { handleApi, issueSessionToken, resetPegPayRateCache } from '../../pages/_worker.js';
+import worker, { handleApi, issueSessionToken, resetPegPayRateCache } from '../../pages/_worker.js';
 
 const originalCaches = Object.getOwnPropertyDescriptor(globalThis, 'caches');
 afterEach(() => {
@@ -140,6 +140,7 @@ test('checkout cache restores an order across worker instances and preserves con
   const { state, checkout } = await fixture();
   const first = await checkout();
   assert.equal(entries.size, 1);
+  assert.deepEqual([...entries.keys()], ['https://checkout-idempotency.internal/' + first.body.orderId]);
   const workerUrl = new URL('../../pages/_worker.js?restart=' + randomUUID(), import.meta.url);
   const restarted = await import(workerUrl.href);
   state.rate = 0.8;
@@ -182,4 +183,19 @@ test('memory deduplication entries expire after 24 hours', async (t) => {
   assert.equal(later.body.orderId, first.body.orderId);
   assert.equal(later.body.rateUsdPerPi, 0.4);
   assert.equal(state.calls, 2);
+});
+
+test('worker returns 404 for internal paths before accessing assets or cache', async () => {
+  const inaccessible = new Proxy({}, {
+    get() { throw new Error('Internal requests must not access worker resources'); },
+  });
+  Object.defineProperty(globalThis, 'caches', { configurable: true, value: inaccessible });
+  for (const method of ['GET', 'HEAD', 'POST', 'OPTIONS']) {
+    for (const path of ['/__internal/checkout-idempotency/x', '/__internal', '/__internal/', '/__internal/file.json?x=1']) {
+      const response = await worker.fetch(new Request('https://gatherroom.pages.dev' + path, { method }), inaccessible);
+      assert.equal(response.status, 404, method + ' ' + path);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      assert.equal(await response.text(), method === 'HEAD' ? '' : 'Not found');
+    }
+  }
 });
